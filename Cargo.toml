@@ -12,6 +12,7 @@ repository = "https://github.com/Binary-Song/sift"
 authors = ["Sift Contributors"]
 
 [workspace.dependencies]
+anyhow = "1.0"
 sift-sdk = { path = "crates/sift-sdk" }
 
 # Shared lints: every member opts in with `[lints] workspace = true`.

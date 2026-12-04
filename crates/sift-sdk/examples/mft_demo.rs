@@ -20,7 +20,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn main() -> std::process::ExitCode {
+fn main() -> anyhow::Result<()> {
     use sift_sdk::mft::{DemoOptions, MAX_READ_BYTES};
 
     let mut args = std::env::args().skip(1);
@@ -45,13 +45,8 @@ fn main() -> std::process::ExitCode {
     println!("scanning {drive} ...");
     let started = std::time::Instant::now();
 
-    let report = match sift_sdk::mft::run_demo(&opts) {
-        Ok(report) => report,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
+    // Returning the error lets Rust print the whole anyhow chain for us.
+    let report = sift_sdk::mft::run_demo(&opts)?;
 
     let elapsed = started.elapsed();
 
@@ -120,7 +115,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    std::process::ExitCode::SUCCESS
+    Ok(())
 }
 
 /// Format a byte count with a binary unit suffix.

@@ -12,5 +12,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 
 [dev-dependencies]

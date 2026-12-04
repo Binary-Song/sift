@@ -29,9 +29,11 @@ Shared settings live in `Cargo.toml`:
 
 - `[workspace.package]` — version, edition, MSRV, license, repository, authors,
   inherited by members via `*.workspace = true`.
-- `[workspace.lints]` — `unsafe_code = "forbid"` and `missing_docs = "warn"`;
-  members opt in with `[lints] workspace = true`.
-- `[workspace.dependencies]` — inter-crate path deps for members to inherit.
+- `[workspace.lints]` — `unsafe_code = "deny"` and `missing_docs = "warn"`;
+  members opt in with `[lints] workspace = true`. `deny` rather than `forbid`
+  so the raw Win32 module in `sift-sdk::mft` can scope a single `allow`.
+- `[workspace.dependencies]` — shared external crates (`anyhow`) and inter-crate
+  path deps, for members to inherit.
 
 ## License
 

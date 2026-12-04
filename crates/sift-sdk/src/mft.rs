@@ -32,14 +32,18 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
 use std::os::windows::ffi::OsStrExt;
+
+use anyhow::{Context, Result, bail, ensure};
 
 /// Upper bound on how many bytes of a single file this demo will read.
 pub const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Mask that extracts the record number out of a 64-bit file reference.
 const RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+
+/// Win32 `ERROR_ACCESS_DENIED`, the one failure worth explaining to the user.
+const ERROR_ACCESS_DENIED: i32 = 5;
 
 // ---------------------------------------------------------------------------
 // Win32 bindings
@@ -378,7 +382,7 @@ pub struct FileEntry {
     /// Index of the record inside the MFT (the "record number").
     pub record_number: u64,
     /// Allocation sequence number; together with `record_number` it forms the
-    /// file reference, and it changes whenever the slot is reused.
+    /// `file reference number`, and it changes whenever the slot is reused.
     pub sequence: u16,
     /// `sequence << 48 | record_number`.
     pub file_ref: u64,
@@ -592,9 +596,18 @@ fn parse_record(record: &[u8], record_number: u64) -> Option<FileEntry> {
 // Volume
 // ---------------------------------------------------------------------------
 
+/// Owns the volume handle so that every early return closes it exactly once.
+struct DeviceHandle(isize);
+
+impl Drop for DeviceHandle {
+    fn drop(&mut self) {
+        sys::close(self.0);
+    }
+}
+
 /// An opened NTFS volume plus the physical map of its MFT.
 pub struct Volume {
-    handle: isize,
+    handle: DeviceHandle,
     /// Volume serial number; file references are only unique per volume.
     pub serial: u64,
     /// Logical sector size, the stride of the fixup check.
@@ -619,30 +632,32 @@ impl Volume {
     /// Open a volume such as `"C:"` and locate its MFT.
     ///
     /// Requires an elevated process.
-    pub fn open(drive: &str) -> io::Result<Self> {
+    pub fn open(drive: &str) -> Result<Self> {
         let device = format!("\\\\.\\{}", drive);
         let wide: Vec<u16> = OsStr::new(&device)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
 
-        let handle = sys::open_read(&wide).map_err(|err| {
-            io::Error::new(
-                err.kind(),
-                format!(
-                    "cannot open {device}: {err}. Run this from an elevated \
-                     (Administrator) shell; reading a raw volume requires it."
-                ),
-            )
-        })?;
-
-        let data = match sys::ntfs_volume_data(handle) {
-            Ok(data) => data,
-            Err(err) => {
-                sys::close(handle);
-                return Err(err);
+        // The handle is owned by a guard from here on, so any failure below
+        // releases it without a hand-written cleanup path per return.
+        let handle = DeviceHandle(sys::open_read(&wide).map_err(|err| {
+            // Only blame the elevation when access was actually denied; a bad
+            // drive letter fails with "file not found" and the hint would lie.
+            let denied = err.raw_os_error() == Some(ERROR_ACCESS_DENIED);
+            let root = anyhow::Error::new(err);
+            if denied {
+                root.context(format!(
+                    "open {device} for reading; access denied, so this needs an \
+                     elevated (Administrator) shell"
+                ))
+            } else {
+                root.context(format!("open {device} for reading"))
             }
-        };
+        })?);
+
+        let data = sys::ntfs_volume_data(handle.0)
+            .with_context(|| format!("query NTFS volume data for {device}"))?;
 
         let serial = u64_at(&data, 0x00).unwrap_or(0);
         let total_clusters = u64_at(&data, 0x10).unwrap_or(0);
@@ -652,20 +667,12 @@ impl Volume {
         let mft_valid_len = u64_at(&data, 0x38).unwrap_or(0);
         let mft_start_lcn = u64_at(&data, 0x40).unwrap_or(0);
 
-        if bytes_per_record == 0 || bytes_per_cluster == 0 || bytes_per_sector == 0 {
-            sys::close(handle);
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{device} does not look like a mounted NTFS volume"),
-            ));
-        }
-        if mft_valid_len == 0 {
-            sys::close(handle);
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{device} reports an empty MFT"),
-            ));
-        }
+        ensure!(
+            bytes_per_sector > 0 && bytes_per_cluster > 0 && bytes_per_record > 0,
+            "{device} is not a mounted NTFS volume (sector={bytes_per_sector}, \
+             cluster={bytes_per_cluster}, record={bytes_per_record})"
+        );
+        ensure!(mft_valid_len > 0, "{device} reports an empty MFT");
 
         let mut volume = Volume {
             handle,
@@ -684,47 +691,35 @@ impl Volume {
         // be read without knowing the runlist yet. Its $DATA tells us where the
         // rest of the MFT lives.
         let mut record0 = vec![0u8; bytes_per_record as usize];
-        volume.read_raw(mft_start_lcn * u64::from(bytes_per_cluster), &mut record0)?;
+        volume
+            .read_raw(mft_start_lcn * u64::from(bytes_per_cluster), &mut record0)
+            .with_context(|| format!("read MFT record 0 of {device}"))?;
 
-        if !apply_fixups(&mut record0, bytes_per_sector as usize) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "MFT record 0 failed its fixup check",
-            ));
-        }
+        ensure!(
+            apply_fixups(&mut record0, bytes_per_sector as usize),
+            "MFT record 0 of {device} failed its fixup check"
+        );
 
         let first_attr = u16_at(&record0, 0x14).unwrap_or(0) as usize;
-        let Some(data_attr) = find_unnamed_data(&record0, first_attr) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "MFT record 0 has no unnamed $DATA attribute",
-            ));
-        };
-        if record0.get(data_attr + 8).copied() == Some(0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "MFT record 0 reports a resident $DATA, which cannot be right",
-            ));
-        }
+        let data_attr = find_unnamed_data(&record0, first_attr)
+            .with_context(|| format!("MFT record 0 of {device} has no unnamed $DATA"))?;
+
+        ensure!(
+            record0.get(data_attr + 8).copied() != Some(0),
+            "MFT record 0 of {device} reports a resident $DATA, which cannot be right"
+        );
 
         let run_off = u16_at(&record0, data_attr + 0x20).unwrap_or(0) as usize;
         let attr_len = u32_at(&record0, data_attr + 4).unwrap_or(0) as usize;
         let run_bytes = record0
             .get(data_attr + run_off..data_attr + attr_len)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "MFT record 0 runlist is out of bounds",
-                )
-            })?;
+            .with_context(|| format!("MFT record 0 runlist of {device} is out of bounds"))?;
 
         volume.mft_runs = parse_runlist(run_bytes);
-        if volume.mft_runs.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "could not decode the MFT runlist",
-            ));
-        }
+        ensure!(
+            !volume.mft_runs.is_empty(),
+            "could not decode the MFT runlist of {device}"
+        );
 
         volume.mft_mapped_bytes = volume
             .mft_runs
@@ -741,15 +736,13 @@ impl Volume {
     }
 
     /// Unaligned-safe positioned read from the volume.
-    fn read_raw(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    fn read_raw(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         let mut done = 0usize;
         while done < buf.len() {
-            let n = sys::read_at(self.handle, offset + done as u64, &mut buf[done..])?;
+            let n = sys::read_at(self.handle.0, offset + done as u64, &mut buf[done..])
+                .with_context(|| format!("read {} bytes at volume offset {offset}", buf.len()))?;
             if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "unexpected end of volume while reading",
-                ));
+                bail!("unexpected end of volume at offset {offset}");
             }
             done += n;
         }
@@ -761,7 +754,7 @@ impl Volume {
     /// Buffered volume reads are safest when the offset and the length are both
     /// multiples of the sector size, so the unaligned tail is trimmed here
     /// rather than left to the driver.
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         let sector = u64::from(self.bytes_per_sector);
 
         if offset % sector == 0 && (buf.len() as u64) % sector == 0 {
@@ -780,7 +773,7 @@ impl Volume {
     }
 
     /// Read a byte range of the MFT, crossing run boundaries as needed.
-    fn read_mft_range(&self, mut mft_off: u64, mut buf: &mut [u8]) -> io::Result<()> {
+    fn read_mft_range(&self, mut mft_off: u64, mut buf: &mut [u8]) -> Result<()> {
         let bpc = u64::from(self.bytes_per_cluster);
 
         while !buf.is_empty() {
@@ -792,10 +785,10 @@ impl Volume {
                 .iter()
                 .find(|r| cluster >= r.vcn && cluster < r.vcn + r.clusters)
             else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("MFT byte offset {mft_off} is outside every known run"),
-                ));
+                bail!(
+                    "MFT byte offset {mft_off} is outside every known run; \
+                     the MFT runlist is incomplete"
+                );
             };
 
             let cluster_in_run = cluster - run.vcn;
@@ -816,7 +809,7 @@ impl Volume {
     /// Records are read in large chunks instead of one system call each, which
     /// is where most of the speed comes from. `visit` returning `false` stops
     /// the scan. `max_records` caps the walk, useful for a quick smoke test.
-    pub fn scan<F>(&self, max_records: Option<u64>, visit: &mut F) -> io::Result<ScanStats>
+    pub fn scan<F>(&self, max_records: Option<u64>, visit: &mut F) -> Result<ScanStats>
     where
         F: FnMut(&FileEntry) -> bool,
     {
@@ -839,7 +832,10 @@ impl Volume {
             let take = chunk_records.min(count - base);
             let batch_len = (take * rec) as usize;
 
-            self.read_mft_range(base * rec, &mut batch[..batch_len])?;
+            self.read_mft_range(base * rec, &mut batch[..batch_len])
+                .with_context(|| {
+                    format!("read MFT batch starting at record {base} ({take} records)")
+                })?;
 
             for (i, slot) in batch[..batch_len]
                 .chunks_exact(self.bytes_per_record as usize)
@@ -882,13 +878,17 @@ impl Volume {
     /// [`MAX_READ_BYTES`]. Bytes past `initialized_size` are left as zero
     /// instead of being taken from disk: those clusters may hold other files'
     /// stale data, and the operating system would never expose them.
-    pub fn read_file(&self, entry: &FileEntry, limit: u64) -> io::Result<Vec<u8>> {
-        if entry.is_encrypted {
-            return Err(unsupported("encrypted (EFS)"));
-        }
-        if entry.is_compressed {
-            return Err(unsupported("compressed"));
-        }
+    pub fn read_file(&self, entry: &FileEntry, limit: u64) -> Result<Vec<u8>> {
+        ensure!(
+            !entry.is_encrypted,
+            "{}: encrypted (EFS) files cannot be read from the raw volume",
+            entry.primary_name().unwrap_or("<unnamed>")
+        );
+        ensure!(
+            !entry.is_compressed,
+            "{}: compressed files are not supported",
+            entry.primary_name().unwrap_or("<unnamed>")
+        );
 
         let want = entry.size.min(limit).min(MAX_READ_BYTES);
         if want == 0 {
@@ -916,16 +916,19 @@ impl Volume {
             }
 
             let (lo, hi) = (start as usize, end as usize);
-            self.read_at(run.lcn * bpc, &mut out[lo..hi])?;
+            self.read_at(run.lcn * bpc, &mut out[lo..hi])
+                .with_context(|| {
+                    format!(
+                        "read VCN {}-{} (LCN {}) of {}",
+                        run.vcn,
+                        run.vcn + run.clusters,
+                        run.lcn,
+                        entry.primary_name().unwrap_or("<unnamed>")
+                    )
+                })?;
         }
 
         Ok(out)
-    }
-}
-
-impl Drop for Volume {
-    fn drop(&mut self) {
-        sys::close(self.handle);
     }
 }
 
@@ -941,13 +944,6 @@ impl std::fmt::Debug for Volume {
             .field("mft_runs", &self.mft_runs.len())
             .finish()
     }
-}
-
-fn unsupported(what: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("{what} files are not supported by this demo"),
-    )
 }
 
 /// Counters produced by [`Volume::scan`].
@@ -1111,8 +1107,9 @@ fn preview_of(bytes: &[u8]) -> String {
 /// This is the whole demo in one call: enumerate every MFT record, filter by
 /// size, resolve a path, and read the payload straight from the runlist without
 /// ever asking the Win32 API to open the file by name.
-pub fn run_demo(opts: &DemoOptions) -> io::Result<DemoReport> {
-    let volume = Volume::open(&opts.drive)?;
+pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
+    let volume =
+        Volume::open(&opts.drive).with_context(|| format!("open volume {}", opts.drive))?;
 
     let mut nodes: HashMap<u64, Node> = HashMap::new();
     let mut candidates: Vec<FileEntry> = Vec::new();
@@ -1167,7 +1164,9 @@ pub fn run_demo(opts: &DemoOptions) -> io::Result<DemoReport> {
             true
         };
 
-        volume.scan(opts.max_records, &mut visit)?
+        volume
+            .scan(opts.max_records, &mut visit)
+            .with_context(|| format!("scan the MFT of {}", opts.drive))?
     };
 
     if stats.fixup_failures > 0 {
@@ -1209,7 +1208,9 @@ pub fn run_demo(opts: &DemoOptions) -> io::Result<DemoReport> {
                 bytes_read: 0,
                 resident: entry.resident_data.is_some(),
                 preview: String::new(),
-                error: Some(err.to_string()),
+                // `{:#}` renders the whole anyhow chain on one line: the outer
+                // context first, then the root cause.
+                error: Some(format!("{err:#}")),
             }),
         }
     }
