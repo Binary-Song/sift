@@ -17,6 +17,12 @@ created under `crates/` to join the build.
 - Rust 1.90+ (edition 2024). The floor comes from the `mft` crate.
   `rust-toolchain.toml` pins the stable channel.
 
+## Docs
+
+- [`docs/ntfs-attribute-list.html`](docs/ntfs-attribute-list.html) — one diagram
+  showing how `$ATTRIBUTE_LIST` points at extension records, and why names and
+  data segments have to be reassembled differently.
+
 ## Development
 
 ```sh
