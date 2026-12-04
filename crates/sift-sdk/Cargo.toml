@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+mft.workspace = true
 windows.workspace = true
 
 [dev-dependencies]

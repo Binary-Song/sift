@@ -14,7 +14,8 @@ created under `crates/` to join the build.
 
 ## Requirements
 
-- Rust 1.85+ (edition 2024). `rust-toolchain.toml` pins the stable channel.
+- Rust 1.90+ (edition 2024). The floor comes from the `mft` crate.
+  `rust-toolchain.toml` pins the stable channel.
 
 ## Development
 
@@ -32,8 +33,8 @@ Shared settings live in `Cargo.toml`:
 - `[workspace.lints]` — `unsafe_code = "deny"` and `missing_docs = "warn"`;
   members opt in with `[lints] workspace = true`. `deny` rather than `forbid`
   so the raw Win32 module in `sift-sdk::mft` can scope a single `allow`.
-- `[workspace.dependencies]` — shared external crates (`anyhow`, `windows`) and
-  inter-crate path deps, for members to inherit.
+- `[workspace.dependencies]` — shared external crates (`anyhow`, `windows`,
+  `mft`) and inter-crate path deps, for members to inherit.
 
 ## License
 

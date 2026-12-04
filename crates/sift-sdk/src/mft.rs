@@ -1,47 +1,58 @@
-//! Minimal MFT walker: enumerate NTFS records and read file data by runlist.
+//! MFT scanning: raw volume access plus record parsing.
 //!
-//! What this demo does:
+//! The split of responsibilities is deliberate:
 //!
-//! 1. opens an NTFS volume through its device path (`\\.\C:`),
-//! 2. asks the volume geometry with `FSCTL_GET_NTFS_VOLUME_DATA`,
-//! 3. reads MFT record 0 to learn `$MFT`'s own runlist,
-//! 4. streams every record in the MFT, validating the update-sequence fixups,
-//! 5. parses `$STANDARD_INFORMATION`, `$FILE_NAME` and `$DATA` out of each one,
-//! 6. reads the payload of non-resident files by following their runlist.
+//! - **This module** owns the volume: opening `\\.\C:`, decoding the MFT's own
+//!   runlist from record 0, walking it in sector-aligned reads, and reading
+//!   file payloads straight from their clusters. That is the part a generic
+//!   parser cannot do, because it needs the volume geometry and privileges.
+//! - **[`mft`] (the crate)** owns record parsing: header validation, the
+//!   update-sequence fixups, every attribute type, `$ATTRIBUTE_LIST`
+//!   continuation records, and path resolution. It is given a `Read + Seek`
+//!   over the MFT bytes and does not touch the volume itself.
 //!
-//! Deliberate simplifications, because this is a demo and not a product:
+//! [`FileRecord`] is the single flat row this module produces: identity, parent
+//! pointer, name, size, timestamps and extents, with every attribute already
+//! folded together. That shape is what an index wants — the crate's per-record
+//! attribute views are the input to it, not the output.
 //!
-//! - Windows only, NTFS only, and the calling process must be elevated
-//!   (Administrator); opening a volume handle for read requires it.
-//! - Only the unnamed data stream is handled. Alternate data streams are
-//!   skipped, so the reported size is the size of the main stream.
-//! - Compressed and encrypted files are detected and reported, but their
-//!   content is not read: LZNT1 decoding and EFS key handling are out of scope.
-//! - Sparse files are read correctly (holes stay zero), because the output
-//!   buffer starts zeroed and holes never produce a run.
-//! - `$ATTRIBUTE_LIST` continuation records are skipped, so a file with a very
-//!   large number of hard links may expose fewer names than it really has.
-//! - Path reconstruction keys the parent map by record number rather than by
-//!   full file reference. A production index should key by the full reference
-//!   so that a reused MFT slot cannot be mistaken for the original file.
-//!
-//! Everything here is read-only: the volume handle is opened with
-//! `GENERIC_READ`, and no `FSCTL` in this module mutates the filesystem.
+//! Requires an elevated process (Administrator): opening a volume handle for
+//! reading needs it. Everything here is read-only.
 
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::os::windows::ffi::OsStrExt;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
+use mft::MftParser;
+use mft::Timestamp;
+use mft::attribute::data_run::{DataRun, RunType};
+use mft::attribute::header::ResidentialHeader;
+use mft::attribute::x30::FileNamespace;
+use mft::attribute::{MftAttributeContent, MftAttributeType};
+use mft::entry::{EntryFlags, MftEntry};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 
 /// Upper bound on how many bytes of a single file this demo will read.
 pub const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
 
-/// Mask that extracts the record number out of a 64-bit file reference.
-const RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+/// Capacity of the buffered reader used for a sequential scan.
+///
+/// This is not a detail to skim: feeding [`MftParser`] an unbuffered stream
+/// turns its per-record `read_exact` into one `ReadFile` per 1 KiB record, which
+/// measured **25x slower** (41 s vs 1.4 s for a 1.2 M record MFT). The crate
+/// does not add buffering itself. Size matters too: at 64 KiB the full scan took
+/// 5.0 s, at 1 MiB 2.5 s.
+const READ_BUFFER: usize = 1 << 20;
+
+/// Capacity for a random-access parser.
+///
+/// Small on purpose: every `seek` discards the buffer, so a large one turns each
+/// random read (extension record, parent lookup) into a large refill.
+const RANDOM_BUFFER: usize = 16 * 1024;
 
 // ---------------------------------------------------------------------------
 // Win32 bindings
@@ -172,11 +183,6 @@ mod sys {
 // Little-endian readers that never panic on short input
 // ---------------------------------------------------------------------------
 
-fn u16_at(buf: &[u8], off: usize) -> Option<u16> {
-    let bytes = buf.get(off..off + 2)?;
-    Some(u16::from_le_bytes([bytes[0], bytes[1]]))
-}
-
 fn u32_at(buf: &[u8], off: usize) -> Option<u32> {
     let bytes = buf.get(off..off + 4)?;
     Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
@@ -190,363 +196,246 @@ fn u64_at(buf: &[u8], off: usize) -> Option<u64> {
 }
 
 // ---------------------------------------------------------------------------
-// Runlist
+// Extents
 // ---------------------------------------------------------------------------
 
-/// One extent of a non-resident stream.
-///
-/// The run covers virtual clusters `[vcn, vcn + clusters)` and lives at
-/// absolute cluster `lcn` on the volume.
+/// One contiguous extent of a file's unnamed data stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Run {
-    /// First virtual cluster covered by this run.
+    /// First virtual cluster (offset inside the file, in clusters).
     pub vcn: u64,
     /// Absolute cluster on the volume.
     pub lcn: u64,
-    /// Number of clusters in this run.
+    /// Number of clusters in this extent.
     pub clusters: u64,
 }
 
-/// Decode an NTFS runlist (`mapping pairs`).
+/// Convert the crate's runs into extents carrying a virtual offset.
 ///
-/// Each entry starts with a header byte: the low nibble is the width in bytes
-/// of the cluster count, the high nibble is the width of the LCN delta. The LCN
-/// is stored as a *signed delta* from the previous run, which is why a
-/// fragmented file shows bytes that look like negative numbers. A zero header
-/// terminates the list; an entry with a zero-width LCN delta is a sparse hole.
-pub fn parse_runlist(data: &[u8]) -> Vec<Run> {
-    let mut runs = Vec::new();
-    let mut pos = 0usize;
+/// The crate reports an absolute LCN and a length per run but no VCN, and it
+/// keeps sparse holes as runs with `RunType::Sparse`. VCN has to be accumulated
+/// across *all* runs, holes included, or every extent after a hole lands at the
+/// wrong offset inside the file.
+fn runs_from(data_runs: &[DataRun]) -> Vec<Run> {
+    let mut runs = Vec::with_capacity(data_runs.len());
     let mut vcn = 0u64;
-    let mut lcn = 0i64;
 
-    while pos < data.len() {
-        let header = data[pos];
-        if header == 0 {
-            break;
+    for data_run in data_runs {
+        if data_run.run_type == RunType::Standard {
+            runs.push(Run {
+                vcn,
+                lcn: data_run.lcn_offset,
+                clusters: data_run.lcn_length,
+            });
         }
-        pos += 1;
-
-        let len_bytes = (header & 0x0F) as usize;
-        let off_bytes = (header >> 4) as usize;
-        if len_bytes == 0 || len_bytes > 8 || off_bytes > 8 {
-            break;
-        }
-        if pos + len_bytes + off_bytes > data.len() {
-            break;
-        }
-
-        let mut clusters = 0u64;
-        for (i, &byte) in data[pos..pos + len_bytes].iter().enumerate() {
-            clusters |= (byte as u64) << (8 * i);
-        }
-        pos += len_bytes;
-
-        if off_bytes == 0 {
-            // Sparse hole: consumes virtual space, occupies nothing.
-            vcn += clusters;
-            continue;
-        }
-
-        let mut delta = 0i64;
-        for (i, &byte) in data[pos..pos + off_bytes].iter().enumerate() {
-            delta |= (byte as i64) << (8 * i);
-        }
-        let shift = 64 - 8 * off_bytes as u32;
-        delta = (delta << shift) >> shift;
-        pos += off_bytes;
-
-        lcn += delta;
-        if lcn < 0 {
-            break;
-        }
-
-        runs.push(Run {
-            vcn,
-            lcn: lcn as u64,
-            clusters,
-        });
-        vcn += clusters;
+        // A sparse hole occupies file space but nothing on disk, so it only
+        // advances VCN; the zero-filled output buffer covers its contents.
+        vcn += data_run.lcn_length;
     }
 
     runs
 }
 
 // ---------------------------------------------------------------------------
-// Fixups
+// The flat row an index consumes
 // ---------------------------------------------------------------------------
 
-/// Undo NTFS's inter-sector protection and verify that the record is intact.
+/// One file or directory, with every attribute already folded together.
 ///
-/// NTFS stores the last two bytes of every sector in the update-sequence array
-/// and writes a per-record update sequence number over them. Two sectors of the
-/// same record always carry the same number, so a record that was read while
-/// being written — or a record torn by a crash — cannot pass this check.
-///
-/// Returns `false` when the record must be discarded.
-pub fn apply_fixups(record: &mut [u8], sector_size: usize) -> bool {
-    if sector_size < 2 {
-        return false;
-    }
-
-    let Some(usa_offset) = u16_at(record, 0x04).map(usize::from) else {
-        return false;
-    };
-    let Some(usa_count) = u16_at(record, 0x06).map(usize::from) else {
-        return false;
-    };
-
-    if usa_count < 1 {
-        return false;
-    }
-    let Some(usa_end) = usa_offset.checked_add(usa_count * 2) else {
-        return false;
-    };
-    if usa_end > record.len() {
-        return false;
-    }
-
-    let usn = [record[usa_offset], record[usa_offset + 1]];
-
-    for i in 1..usa_count {
-        let Some(end) = i.checked_mul(sector_size) else {
-            return false;
-        };
-        if end > record.len() {
-            return false;
-        }
-
-        let at = end - 2;
-        if record[at] != usn[0] || record[at + 1] != usn[1] {
-            return false;
-        }
-
-        record[at] = record[usa_offset + i * 2];
-        record[at + 1] = record[usa_offset + i * 2 + 1];
-    }
-
-    true
-}
-
-// ---------------------------------------------------------------------------
-// Records
-// ---------------------------------------------------------------------------
-
-/// One `$FILE_NAME` attribute, i.e. one hard link of a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NameEntry {
-    /// File reference of the containing directory.
-    pub parent_ref: u64,
-    /// Decoded name.
-    pub name: String,
-    /// NTFS namespace: `0` POSIX, `1` Win32, `2` DOS 8.3, `3` Win32+DOS.
-    pub namespace: u8,
-}
-
-/// The parts of an MFT record this demo cares about.
+/// This is the crate's per-attribute view collapsed into a single row: identity,
+/// parent pointer, primary name, size, timestamps and the extents needed to read
+/// the payload. A production index would keep `parent_record` and a name offset
+/// rather than a full path; paths are for display and are resolved separately.
 #[derive(Debug, Clone)]
-pub struct FileEntry {
-    /// Index of the record inside the MFT (the "record number").
+pub struct FileRecord {
+    /// Index of the record inside the MFT.
     pub record_number: u64,
-    /// Allocation sequence number; together with `record_number` it forms the
-    /// `file reference number`, and it changes whenever the slot is reused.
+    /// Allocation sequence number; changes whenever the slot is reused.
     pub sequence: u16,
-    /// `sequence << 48 | record_number`.
-    pub file_ref: u64,
+    /// Record number of the containing directory (5 is the root).
+    pub parent_record: u64,
+    /// Primary name: the first `$FILE_NAME` that is not a DOS 8.3 alias.
+    pub name: String,
+    /// Remaining names, from hard links and from `$ATTRIBUTE_LIST` extension
+    /// records. Empty for the common single-name case.
+    pub other_names: Vec<String>,
     /// Whether the record describes a directory.
     pub is_dir: bool,
-    /// Every hard link, including the DOS 8.3 alias when one exists.
-    pub names: Vec<NameEntry>,
-    /// Size of the unnamed data stream in bytes.
+    /// Whether the record had an `$ATTRIBUTE_LIST`, i.e. whether names and
+    /// attributes may be sitting in extension records.
+    pub has_attribute_list: bool,
+    /// Real size of the unnamed data stream, in bytes.
     pub size: u64,
-    /// Clusters actually allocated for the stream.
-    pub allocated_size: u64,
-    /// Bytes of the stream that have been written; the range
-    /// `initialized_size..size` reads as zero and must not be taken from disk.
+    /// Bytes actually written; the range up to `size` past this reads as zero.
     pub initialized_size: u64,
-    /// `$STANDARD_INFORMATION` creation time, FILETIME.
-    pub created: u64,
-    /// `$STANDARD_INFORMATION` last data change, FILETIME.
-    pub modified: u64,
-    /// `$STANDARD_INFORMATION` last MFT change, FILETIME.
-    pub mft_modified: u64,
-    /// `$STANDARD_INFORMATION` last access, FILETIME.
-    pub accessed: u64,
-    /// Attribute is flagged compressed.
+    /// Clusters allocated for the stream.
+    pub allocated_size: u64,
+    /// `$STANDARD_INFORMATION` creation time.
+    pub created: Timestamp,
+    /// `$STANDARD_INFORMATION` last data change.
+    pub modified: Timestamp,
+    /// `$STANDARD_INFORMATION` last MFT change.
+    pub mft_modified: Timestamp,
+    /// `$STANDARD_INFORMATION` last access.
+    pub accessed: Timestamp,
+    /// `$DATA` is flagged compressed.
     pub is_compressed: bool,
-    /// Attribute is flagged encrypted (EFS).
+    /// `$DATA` is flagged encrypted (EFS).
     pub is_encrypted: bool,
-    /// Attribute is flagged sparse.
+    /// `$DATA` is flagged sparse.
     pub is_sparse: bool,
     /// Extents of the unnamed data stream, ordered by VCN.
     pub runs: Vec<Run>,
-    /// Inline payload for resident streams (tiny files).
+    /// Inline payload, for streams small enough to live inside the record.
     pub resident_data: Option<Vec<u8>>,
 }
 
-impl FileEntry {
-    /// The name a user would recognise: the first non-DOS entry.
-    pub fn primary_name(&self) -> Option<&str> {
-        self.names
-            .iter()
-            .find(|n| n.namespace != 2)
-            .or_else(|| self.names.first())
-            .map(|n| n.name.as_str())
+impl FileRecord {
+    /// Every name, primary first.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.name.as_str()).chain(self.other_names.iter().map(String::as_str))
     }
 
-    /// Record number of the containing directory.
-    pub fn primary_parent_record(&self) -> u64 {
-        self.names
-            .iter()
-            .find(|n| n.namespace != 2)
-            .or_else(|| self.names.first())
-            .map(|n| n.parent_ref & RECORD_MASK)
-            .unwrap_or(0)
-    }
-}
-
-fn find_unnamed_data(record: &[u8], first_attr: usize) -> Option<usize> {
-    let mut offset = first_attr;
-    loop {
-        let ty = u32_at(record, offset)?;
-        if ty == 0xFFFF_FFFF {
-            return None;
+    /// Append the names held by an extension record.
+    ///
+    /// A file with many hard links spills its extra `$FILE_NAME` attributes into
+    /// extension records; this is how those names get folded back in.
+    pub fn merge_names(&mut self, extension: &MftEntry) {
+        let mut extra = Vec::new();
+        collect_names(extension, &mut extra);
+        for name in extra {
+            if name != self.name && !self.other_names.contains(&name) {
+                self.other_names.push(name);
+            }
         }
-
-        let length = u32_at(record, offset + 4)? as usize;
-        if length < 0x18 {
-            return None;
-        }
-
-        if ty == 0x80 && record.get(offset + 9).copied() == Some(0) {
-            return Some(offset);
-        }
-
-        offset = offset.checked_add(length)?;
     }
 }
 
-/// Parse one MFT record into a [`FileEntry`].
+/// Whether a record has an `$ATTRIBUTE_LIST`, i.e. whether its attributes may
+/// have spilled into extension records.
 ///
-/// Returns `None` for deleted records, extension records, and anything that
-/// does not look like a valid `FILE` record.
-fn parse_record(record: &[u8], record_number: u64) -> Option<FileEntry> {
-    if record.len() < 0x38 || record.get(0..4)? != b"FILE" {
+/// Only attribute headers are parsed, so this is cheap enough to ask for every
+/// record. Asking the parser for extension records is what is expensive: a
+/// non-resident `$ATTRIBUTE_LIST` cannot be followed from the MFT alone and
+/// triggers a one-off scan of the whole table.
+pub fn has_attribute_list(entry: &MftEntry) -> bool {
+    entry
+        .iter_attribute_records_matching(Some(vec![MftAttributeType::AttributeList]))
+        .next()
+        .is_some()
+}
+
+fn collect_names(entry: &MftEntry, names: &mut Vec<String>) {
+    for attribute in entry.iter_attributes().flatten() {
+        if let MftAttributeContent::AttrX30(file_name) = &attribute.data
+            && file_name.namespace != FileNamespace::DOS
+        {
+            names.push(file_name.name.to_utf8_string());
+        }
+    }
+}
+
+/// Fold one MFT record (plus its extension records) into a [`FileRecord`].
+///
+/// Returns `None` for deleted records, extension records (they are merged into
+/// their base record instead of standing alone), and records without a name.
+///
+/// The `$DATA` attribute is taken from the **base record only**. A fragmented
+/// file's `$DATA` is split across extension records, and each fragment repeats
+/// the full file size, so summing or overwriting from extensions inflates the
+/// total — that mistake measured 369 GB too much on this machine's volume.
+pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
+    let flags = &entry.header.flags;
+    if !flags.contains(EntryFlags::ALLOCATED) {
+        return None;
+    }
+    if entry.header.base_reference.entry != 0 {
         return None;
     }
 
-    let flags = u16_at(record, 0x16)?;
-    if flags & 0x0001 == 0 {
-        return None; // slot is not in use
-    }
-    if u64_at(record, 0x20)? != 0 {
-        return None; // extension record of another base record
-    }
-
-    let sequence = u16_at(record, 0x10)?;
-    let is_dir = flags & 0x0002 != 0;
-
     let mut names = Vec::new();
-    let mut created = 0u64;
-    let mut modified = 0u64;
-    let mut mft_modified = 0u64;
-    let mut accessed = 0u64;
+    collect_names(entry, &mut names);
+
+    let name = names.first()?.clone();
+    let other_names = names.split_off(1);
+
     let mut size = 0u64;
-    let mut allocated_size = 0u64;
     let mut initialized_size = 0u64;
+    let mut allocated_size = 0u64;
     let mut is_compressed = false;
     let mut is_encrypted = false;
     let mut is_sparse = false;
     let mut runs = Vec::new();
     let mut resident_data = None;
+    let mut has_attribute_list = false;
+    let mut created = Timestamp::UNIX_EPOCH;
+    let mut modified = Timestamp::UNIX_EPOCH;
+    let mut mft_modified = Timestamp::UNIX_EPOCH;
+    let mut accessed = Timestamp::UNIX_EPOCH;
 
-    let mut offset = u16_at(record, 0x14)? as usize;
-
-    loop {
-        let ty = u32_at(record, offset)?;
-        if ty == 0xFFFF_FFFF {
-            break;
+    for attribute in entry.iter_attributes().flatten() {
+        if attribute.header.type_code == MftAttributeType::AttributeList {
+            has_attribute_list = true;
         }
-
-        let length = u32_at(record, offset + 4)? as usize;
-        if length < 0x18 || offset.checked_add(length)? > record.len() {
-            return None;
-        }
-
-        let non_resident = record[offset + 8] != 0;
-        let name_len = record[offset + 9] as usize;
-        let attr_flags = u16_at(record, offset + 0x0C)?;
-
-        match ty {
-            // $STANDARD_INFORMATION
-            0x10 => {
-                let value = offset + u16_at(record, offset + 0x14)? as usize;
-                created = u64_at(record, value)?;
-                modified = u64_at(record, value + 8)?;
-                mft_modified = u64_at(record, value + 16)?;
-                accessed = u64_at(record, value + 24)?;
+        match &attribute.data {
+            MftAttributeContent::AttrX10(info) => {
+                created = info.created;
+                modified = info.modified;
+                mft_modified = info.mft_modified;
+                accessed = info.accessed;
             }
-            // $FILE_NAME
-            0x30 => {
-                let value = offset + u16_at(record, offset + 0x14)? as usize;
-                let parent_ref = u64_at(record, value)?;
-                let chars = *record.get(value + 0x40)? as usize;
-                let namespace = *record.get(value + 0x41)?;
-                let start = value + 0x42;
-                let bytes = record.get(start..start + chars * 2)?;
-                let name = String::from_utf16_lossy(
-                    &bytes
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                        .collect::<Vec<_>>(),
-                );
-                names.push(NameEntry {
-                    parent_ref,
-                    name,
-                    namespace,
-                });
-            }
-            // $DATA: unnamed stream only, alternate streams are ignored
-            0x80 if name_len == 0 => {
-                if non_resident {
-                    let run_off = u16_at(record, offset + 0x20)? as usize;
-                    allocated_size = u64_at(record, offset + 0x28)?;
-                    size = u64_at(record, offset + 0x30)?;
-                    initialized_size = u64_at(record, offset + 0x38)?;
-                    let run_list = record.get(offset + run_off..offset + length)?;
-                    runs = parse_runlist(run_list);
-                    is_compressed |= attr_flags & 0x0001 != 0;
-                    is_encrypted |= attr_flags & 0x4000 != 0;
-                    is_sparse |= attr_flags & 0x8000 != 0;
-                } else {
-                    let value_len = u32_at(record, offset + 0x10)? as usize;
-                    let value = offset + u16_at(record, offset + 0x14)? as usize;
-                    let data = record.get(value..value + value_len)?;
-                    size = value_len as u64;
-                    allocated_size = size;
-                    initialized_size = size;
-                    resident_data = Some(data.to_vec());
+            // The unnamed stream only; alternate data streams are skipped.
+            _ if attribute.header.type_code == MftAttributeType::DATA
+                && attribute.header.name.is_empty() =>
+            {
+                size = attribute.header.value_size();
+                is_compressed = attribute
+                    .header
+                    .data_flags
+                    .contains(mft::attribute::AttributeDataFlags::IS_COMPRESSED);
+                is_encrypted = attribute
+                    .header
+                    .data_flags
+                    .contains(mft::attribute::AttributeDataFlags::ENCRYPTED);
+                is_sparse = attribute
+                    .header
+                    .data_flags
+                    .contains(mft::attribute::AttributeDataFlags::SPARSE);
+
+                match &attribute.data {
+                    MftAttributeContent::AttrX80(data) => {
+                        let value = data.data();
+                        initialized_size = value.len() as u64;
+                        allocated_size = initialized_size;
+                        resident_data = Some(value.to_vec());
+                    }
+                    MftAttributeContent::DataRun(non_resident) => {
+                        runs = runs_from(&non_resident.data_runs);
+                        if let ResidentialHeader::NonResident(nr) =
+                            &attribute.header.residential_header
+                        {
+                            allocated_size = nr.allocated_length;
+                            initialized_size = nr.valid_data_length;
+                        }
+                    }
+                    _ => {}
                 }
             }
             _ => {}
         }
-
-        offset += length;
     }
 
-    if names.is_empty() {
-        return None;
-    }
-
-    Some(FileEntry {
-        record_number,
-        sequence,
-        file_ref: (u64::from(sequence) << 48) | record_number,
-        is_dir,
-        names,
+    Some(FileRecord {
+        record_number: entry.header.record_number,
+        sequence: entry.header.sequence,
+        parent_record: 0, // filled in by the caller, which has the parsed names
+        name,
+        other_names,
+        is_dir: flags.contains(EntryFlags::INDEX_PRESENT),
+        has_attribute_list,
         size,
-        allocated_size,
         initialized_size,
+        allocated_size,
         created,
         modified,
         mft_modified,
@@ -557,6 +446,21 @@ fn parse_record(record: &[u8], record_number: u64) -> Option<FileEntry> {
         runs,
         resident_data,
     })
+}
+
+/// Record number of the directory a record sits in.
+///
+/// Taken from the first `$FILE_NAME` of the base record; `None` when the record
+/// has no name at all.
+pub fn parent_of(entry: &MftEntry) -> Option<u64> {
+    for attribute in entry.iter_attributes().flatten() {
+        if let MftAttributeContent::AttrX30(file_name) = &attribute.data
+            && file_name.namespace != FileNamespace::DOS
+        {
+            return Some(file_name.parent.entry);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -579,9 +483,9 @@ pub struct Volume {
     pub serial: u64,
     /// Logical sector size, the stride of the fixup check.
     pub bytes_per_sector: u32,
-    /// Cluster size, the unit of the runlist.
+    /// Cluster size, the unit of the runlist and of file extents.
     pub bytes_per_cluster: u32,
-    /// MFT record size: 1024 or 4096. Never hardcode this.
+    /// MFT record size: 1024 or 4096.
     pub bytes_per_record: u32,
     /// Total clusters on the volume.
     pub total_clusters: u64,
@@ -591,8 +495,6 @@ pub struct Volume {
     pub mft_valid_len: u64,
     /// Physical extents of the MFT itself.
     pub mft_runs: Vec<Run>,
-    /// Bytes covered by `mft_runs`, for cross-checking against `mft_valid_len`.
-    pub mft_mapped_bytes: u64,
 }
 
 impl Volume {
@@ -651,7 +553,6 @@ impl Volume {
             mft_start_lcn,
             mft_valid_len,
             mft_runs: Vec::new(),
-            mft_mapped_bytes: 0,
         };
 
         // Record 0 is `$MFT` itself and always sits at `mft_start_lcn`, so it can
@@ -662,37 +563,28 @@ impl Volume {
             .read_raw(mft_start_lcn * u64::from(bytes_per_cluster), &mut record0)
             .with_context(|| format!("read MFT record 0 of {device}"))?;
 
+        let mft_entry = MftEntry::from_buffer(record0, 0)
+            .with_context(|| format!("parse MFT record 0 of {device}"))?;
+
         ensure!(
-            apply_fixups(&mut record0, bytes_per_sector as usize),
+            mft_entry.valid_fixup != Some(false),
             "MFT record 0 of {device} failed its fixup check"
         );
 
-        let first_attr = u16_at(&record0, 0x14).unwrap_or(0) as usize;
-        let data_attr = find_unnamed_data(&record0, first_attr)
-            .with_context(|| format!("MFT record 0 of {device} has no unnamed $DATA"))?;
+        for attribute in mft_entry.iter_attributes().flatten() {
+            if attribute.header.type_code == MftAttributeType::DATA
+                && attribute.header.name.is_empty()
+                && let MftAttributeContent::DataRun(non_resident) = &attribute.data
+            {
+                volume.mft_runs = runs_from(&non_resident.data_runs);
+                break;
+            }
+        }
 
-        ensure!(
-            record0.get(data_attr + 8).copied() != Some(0),
-            "MFT record 0 of {device} reports a resident $DATA, which cannot be right"
-        );
-
-        let run_off = u16_at(&record0, data_attr + 0x20).unwrap_or(0) as usize;
-        let attr_len = u32_at(&record0, data_attr + 4).unwrap_or(0) as usize;
-        let run_bytes = record0
-            .get(data_attr + run_off..data_attr + attr_len)
-            .with_context(|| format!("MFT record 0 runlist of {device} is out of bounds"))?;
-
-        volume.mft_runs = parse_runlist(run_bytes);
         ensure!(
             !volume.mft_runs.is_empty(),
             "could not decode the MFT runlist of {device}"
         );
-
-        volume.mft_mapped_bytes = volume
-            .mft_runs
-            .iter()
-            .map(|run| run.clusters * u64::from(bytes_per_cluster))
-            .sum();
 
         Ok(volume)
     }
@@ -700,6 +592,41 @@ impl Volume {
     /// Number of records the MFT advertises.
     pub fn record_count(&self) -> u64 {
         self.mft_valid_len / u64::from(self.bytes_per_record)
+    }
+
+    /// Bytes covered by the decoded MFT runlist, for cross-checking against
+    /// [`Volume::mft_valid_len`].
+    pub fn mft_mapped_bytes(&self) -> u64 {
+        self.mft_runs
+            .iter()
+            .map(|run| run.clusters * u64::from(self.bytes_per_cluster))
+            .sum()
+    }
+
+    /// Open a parser over this volume's MFT, tuned for a sequential scan.
+    ///
+    /// The parser borrows the volume, so reads through [`Volume::read_file`] can
+    /// still happen while it is alive.
+    pub fn open_mft(&self) -> Result<Mft<'_>> {
+        self.open_mft_with(READ_BUFFER)
+    }
+
+    /// Open a parser with an explicit buffer size.
+    ///
+    /// Size matters more than it looks, in both directions: a sequential scan
+    /// wants a large buffer (1 MiB cut this volume's scan from 5.0 s to 2.5 s by
+    /// dropping the syscall count), while random access wants a small one,
+    /// because every `seek` discards the buffer and turns the next read into a
+    /// full refill.
+    pub fn open_mft_with(&self, capacity: usize) -> Result<Mft<'_>> {
+        let stream = MftStream {
+            volume: self,
+            pos: 0,
+        };
+        let reader = BufReader::with_capacity(capacity.max(1024), stream);
+        let parser = MftParser::from_read_seek(reader, Some(self.mft_valid_len))
+            .context("open the MFT with the mft parser")?;
+        Ok(Mft { parser })
     }
 
     /// Unaligned-safe positioned read from the volume.
@@ -724,7 +651,7 @@ impl Volume {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         let sector = u64::from(self.bytes_per_sector);
 
-        if offset % sector == 0 && (buf.len() as u64) % sector == 0 {
+        if offset.is_multiple_of(sector) && (buf.len() as u64).is_multiple_of(sector) {
             return self.read_raw(offset, buf);
         }
 
@@ -743,8 +670,8 @@ impl Volume {
     ///
     /// `offset` is relative to the start of the MFT (record 0), not to the
     /// volume. Exposed so that other parsers and tools can consume the raw
-    /// records without re-implementing the runlist walk; [`Volume::scan`] uses
-    /// it internally.
+    /// records without re-implementing the runlist walk; [`Volume::open_mft`]
+    /// drives the `mft` crate through it.
     pub fn read_mft_bytes(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
         ensure!(
             offset.saturating_add(buf.len() as u64) <= self.mft_valid_len,
@@ -787,107 +714,39 @@ impl Volume {
         Ok(())
     }
 
-    /// Walk the whole MFT, calling `visit` for every live, non-extension record.
-    ///
-    /// Records are read in large chunks instead of one system call each, which
-    /// is where most of the speed comes from. `visit` returning `false` stops
-    /// the scan. `max_records` caps the walk, useful for a quick smoke test.
-    pub fn scan<F>(&self, max_records: Option<u64>, visit: &mut F) -> Result<ScanStats>
-    where
-        F: FnMut(&FileEntry) -> bool,
-    {
-        let rec = u64::from(self.bytes_per_record);
-        let total = self.record_count();
-        let count = match max_records {
-            Some(cap) => total.min(cap),
-            None => total,
-        };
-
-        // Roughly one megabyte of records per batch.
-        let chunk_records = ((1u64 << 20) / rec.max(1)).max(1);
-
-        let mut stats = ScanStats::default();
-        let mut scratch = vec![0u8; self.bytes_per_record as usize];
-        let mut batch = vec![0u8; (chunk_records * rec) as usize];
-        let mut base = 0u64;
-
-        while base < count {
-            let take = chunk_records.min(count - base);
-            let batch_len = (take * rec) as usize;
-
-            self.read_mft_range(base * rec, &mut batch[..batch_len])
-                .with_context(|| {
-                    format!("read MFT batch starting at record {base} ({take} records)")
-                })?;
-
-            for (i, slot) in batch[..batch_len]
-                .chunks_exact(self.bytes_per_record as usize)
-                .enumerate()
-            {
-                stats.records += 1;
-                scratch.copy_from_slice(slot);
-
-                // A slot that is not a record at all (never used, or wiped) has
-                // no update-sequence array, so checking fixups first would log
-                // it as a torn read. Only real records can be torn.
-                if scratch.get(0..4) != Some(b"FILE") {
-                    continue;
-                }
-
-                if !apply_fixups(&mut scratch, self.bytes_per_sector as usize) {
-                    stats.fixup_failures += 1;
-                    continue;
-                }
-
-                let record_number = base + i as u64;
-                if let Some(entry) = parse_record(&scratch, record_number) {
-                    stats.in_use += 1;
-                    if !visit(&entry) {
-                        stats.stopped_early = true;
-                        return Ok(stats);
-                    }
-                }
-            }
-
-            base += take;
-        }
-
-        Ok(stats)
-    }
-
-    /// Read the payload of a file by following its runlist.
+    /// Read the payload of a file by following its extents.
     ///
     /// At most `limit` bytes are returned, and never more than
     /// [`MAX_READ_BYTES`]. Bytes past `initialized_size` are left as zero
     /// instead of being taken from disk: those clusters may hold other files'
     /// stale data, and the operating system would never expose them.
-    pub fn read_file(&self, entry: &FileEntry, limit: u64) -> Result<Vec<u8>> {
+    pub fn read_file(&self, record: &FileRecord, limit: u64) -> Result<Vec<u8>> {
         ensure!(
-            !entry.is_encrypted,
+            !record.is_encrypted,
             "{}: encrypted (EFS) files cannot be read from the raw volume",
-            entry.primary_name().unwrap_or("<unnamed>")
+            record.name
         );
         ensure!(
-            !entry.is_compressed,
+            !record.is_compressed,
             "{}: compressed files are not supported",
-            entry.primary_name().unwrap_or("<unnamed>")
+            record.name
         );
 
-        let want = entry.size.min(limit).min(MAX_READ_BYTES);
+        let want = record.size.min(limit).min(MAX_READ_BYTES);
         if want == 0 {
             return Ok(Vec::new());
         }
 
-        if let Some(data) = &entry.resident_data {
+        if let Some(data) = &record.resident_data {
             let n = (data.len() as u64).min(want) as usize;
             return Ok(data[..n].to_vec());
         }
 
         let bpc = u64::from(self.bytes_per_cluster);
         let mut out = vec![0u8; want as usize];
-        let readable = want.min(entry.initialized_size);
+        let readable = want.min(record.initialized_size);
 
-        for run in &entry.runs {
+        for run in &record.runs {
             let start = run.vcn * bpc;
             if start >= readable {
                 break;
@@ -906,7 +765,7 @@ impl Volume {
                         run.vcn,
                         run.vcn + run.clusters,
                         run.lcn,
-                        entry.primary_name().unwrap_or("<unnamed>")
+                        record.name
                     )
                 })?;
         }
@@ -929,17 +788,94 @@ impl std::fmt::Debug for Volume {
     }
 }
 
-/// Counters produced by [`Volume::scan`].
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ScanStats {
-    /// Records examined.
-    pub records: u64,
-    /// Records that parsed as live files or directories.
-    pub in_use: u64,
-    /// Records dropped because the fixup check failed.
-    pub fixup_failures: u64,
-    /// Whether `visit` asked to stop.
-    pub stopped_early: bool,
+// ---------------------------------------------------------------------------
+// Parser over the volume
+// ---------------------------------------------------------------------------
+
+/// `Read + Seek` over the MFT, backed by the volume's runlist walk.
+///
+/// The parser needs to seek, but the MFT is not contiguous on disk, so this
+/// translates a logical MFT offset into the physical read the volume layer does.
+struct MftStream<'a> {
+    volume: &'a Volume,
+    pos: u64,
+}
+
+impl Read for MftStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.volume.mft_valid_len.saturating_sub(self.pos);
+        let take = (buf.len() as u64).min(remaining) as usize;
+        if take == 0 {
+            return Ok(0);
+        }
+
+        self.volume
+            .read_mft_bytes(self.pos, &mut buf[..take])
+            .map_err(io::Error::other)?;
+        self.pos += take as u64;
+        Ok(take)
+    }
+}
+
+impl Seek for MftStream<'_> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let target = match from {
+            SeekFrom::Start(off) => off as i64,
+            SeekFrom::Current(delta) => self.pos as i64 + delta,
+            SeekFrom::End(delta) => self.volume.mft_valid_len as i64 + delta,
+        };
+        self.pos = target.max(0) as u64;
+        Ok(self.pos)
+    }
+}
+
+/// A [`mft::MftParser`] wired to a [`Volume`].
+pub struct Mft<'a> {
+    parser: MftParser<BufReader<MftStream<'a>>>,
+}
+
+impl Mft<'_> {
+    /// Number of slots in the MFT, including freed ones.
+    pub fn record_count(&self) -> u64 {
+        self.parser.get_entry_count()
+    }
+
+    /// Read one record.
+    ///
+    /// Iterate with this rather than [`Mft::entries`] when you also need
+    /// [`Mft::path_of`]: `get_entry` releases its borrow of the parser before
+    /// returning, whereas the iterator holds on to it.
+    pub fn get_entry(&mut self, index: u64) -> Result<MftEntry> {
+        self.parser
+            .get_entry(index)
+            .with_context(|| format!("read MFT record {index}"))
+    }
+
+    /// All live records, as an iterator.
+    pub fn entries(&mut self) -> impl Iterator<Item = Result<MftEntry>> + '_ {
+        self.parser
+            .iter_entries()
+            .map(|entry| entry.map_err(anyhow::Error::new))
+    }
+
+    /// Resolve the full path of a record, cached across calls.
+    ///
+    /// `None` when the parent chain cannot reach the root, which happens when
+    /// the directory above the file has been deleted.
+    pub fn path_of(&mut self, entry: &MftEntry) -> Result<Option<PathBuf>> {
+        self.parser
+            .get_full_path_for_entry(entry)
+            .map_err(anyhow::Error::new)
+    }
+
+    /// The extension records holding attributes that spilled out of `entry`.
+    ///
+    /// Only worth calling when [`has_attribute_list`] says there is a list: for
+    /// a non-resident `$ATTRIBUTE_LIST` the parser has to scan the whole MFT
+    /// once to find them.
+    pub fn extensions_of(&mut self, entry: &MftEntry) -> Vec<MftEntry> {
+        self.parser.get_extension_entries(entry)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -955,8 +891,11 @@ pub struct DemoOptions {
     pub size_limit: u64,
     /// How many eligible files to actually read, picked largest first.
     pub samples: usize,
-    /// Optional cap on how many MFT records to walk.
-    pub max_records: Option<u64>,
+    /// Follow `$ATTRIBUTE_LIST` into extension records to collect all names.
+    ///
+    /// Off by default: each extension record is a random read, and on this
+    /// volume resolving 34.5 k extensions cost about 7 s against a 2 s scan.
+    pub resolve_extensions: bool,
 }
 
 impl Default for DemoOptions {
@@ -965,7 +904,7 @@ impl Default for DemoOptions {
             drive: "C:".to_string(),
             size_limit: MAX_READ_BYTES,
             samples: 3,
-            max_records: None,
+            resolve_extensions: false,
         }
     }
 }
@@ -1003,10 +942,14 @@ pub struct DemoReport {
     pub bytes_per_record: u32,
     /// Valid length of the MFT.
     pub mft_valid_len: u64,
-    /// Bytes covered by the decoded runlist.
+    /// Bytes covered by the decoded MFT runlist.
     pub mft_mapped_bytes: u64,
-    /// Scan counters.
-    pub stats: ScanStats,
+    /// Slots the MFT advertises.
+    pub records: u64,
+    /// Records that could be read and were not deleted.
+    pub in_use: u64,
+    /// Records the parser rejected.
+    pub read_errors: u64,
     /// Regular files seen.
     pub files: u64,
     /// Directories seen.
@@ -1017,45 +960,12 @@ pub struct DemoReport {
     pub eligible_bytes: u64,
     /// Number of eligible files that were compressed or encrypted.
     pub unsupported: u64,
+    /// Records that had no name and could not be indexed.
+    pub nameless: u64,
     /// Files whose content was read.
     pub samples: Vec<Sample>,
     /// Non-fatal problems worth showing.
     pub warnings: Vec<String>,
-}
-
-struct Node {
-    parent: u64,
-    name: String,
-}
-
-fn resolve_path(nodes: &HashMap<u64, Node>, record: u64, drive: &str) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    let mut cur = record;
-
-    // Bounded walk: a corrupt MFT can contain cycles, and record 5 (the root)
-    // points at itself, which is the normal termination.
-    for _ in 0..256 {
-        if cur == 5 {
-            break;
-        }
-        let node = nodes.get(&cur)?;
-        parts.push(node.name.as_str());
-        if node.parent == cur {
-            break;
-        }
-        cur = node.parent;
-    }
-
-    if parts.is_empty() {
-        return None;
-    }
-
-    parts.reverse();
-    Some(format!(
-        "{}\\{}",
-        drive.trim_end_matches('\\'),
-        parts.join("\\")
-    ))
 }
 
 fn preview_of(bytes: &[u8]) -> String {
@@ -1085,123 +995,171 @@ fn preview_of(bytes: &[u8]) -> String {
     }
 }
 
+/// Resolve a record's path for display.
+///
+/// The parser returns a path relative to the volume root (`Users\a\...`), so the
+/// drive prefix is added here. `None` when the parent chain is broken, which
+/// happens when the directory above the file has been deleted.
+fn resolve(parser: &mut Mft<'_>, entry: &MftEntry, drive: &str) -> Option<String> {
+    parser
+        .path_of(entry)
+        .ok()
+        .flatten()
+        .map(|path| format!("{}\\{}", drive.trim_end_matches('\\'), path.display()))
+}
+
 /// Scan a volume and read a few files, end to end.
 ///
-/// This is the whole demo in one call: enumerate every MFT record, filter by
-/// size, resolve a path, and read the payload straight from the runlist without
-/// ever asking the Win32 API to open the file by name.
+/// Enumerates every MFT record through the `mft` parser, folds each one into a
+/// [`FileRecord`], filters by size, resolves a path, and reads the payload
+/// straight from the runlist without ever asking the Win32 API to open the file
+/// by name.
 pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
     let volume =
         Volume::open(&opts.drive).with_context(|| format!("open volume {}", opts.drive))?;
+    let mut parser = volume.open_mft()?;
 
-    let mut nodes: HashMap<u64, Node> = HashMap::new();
-    let mut candidates: Vec<FileEntry> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
+    let mut warnings = Vec::new();
+    let mut candidates: Vec<(FileRecord, Option<String>)> = Vec::new();
 
+    let mut records = 0u64;
+    let mut in_use = 0u64;
+    let mut read_errors = 0u64;
     let mut files = 0u64;
     let mut dirs = 0u64;
     let mut eligible_files = 0u64;
     let mut eligible_bytes = 0u64;
-    let mut unsupported_count = 0u64;
+    let mut unsupported = 0u64;
+    let mut nameless = 0u64;
+    let mut attribute_lists = 0u64;
+    let mut ext_entries = 0u64;
 
-    let stats = {
-        let mut visit = |entry: &FileEntry| {
-            if entry.is_dir {
-                dirs += 1;
-            } else {
-                files += 1;
+    let total = parser.record_count();
+    // Second parser with a small buffer for the random-access work, so that
+    // extension and parent lookups do not evict the scanner's big buffer.
+    let mut random = volume.open_mft_with(RANDOM_BUFFER)?;
+
+    for index in 0..total {
+        records += 1;
+
+        let entry = match parser.get_entry(index) {
+            Ok(entry) => entry,
+            Err(_) => {
+                read_errors += 1;
+                continue;
             }
-
-            let parent = entry.primary_parent_record();
-            let name = entry.primary_name().unwrap_or("").to_string();
-
-            // Root-level `$MFT`, `$LogFile`, ... are noise for a demo.
-            if parent == 5 && name.starts_with('$') {
-                return true;
-            }
-
-            nodes.insert(entry.record_number, Node { parent, name });
-
-            if !entry.is_dir && entry.size > 0 && entry.size <= opts.size_limit {
-                eligible_files += 1;
-                eligible_bytes = eligible_bytes.saturating_add(entry.size);
-
-                if entry.is_compressed || entry.is_encrypted {
-                    unsupported_count += 1;
-                } else if candidates.len() < opts.samples {
-                    candidates.push(entry.clone());
-                } else if let Some((weakest, _)) = candidates
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, candidate)| candidate.size)
-                {
-                    // Keep the largest files instead of the first ones: tiny
-                    // files are resident, so they would never exercise the
-                    // runlist read path this demo is about.
-                    if entry.size > candidates[weakest].size {
-                        candidates[weakest] = entry.clone();
-                    }
-                }
-            }
-
-            true
         };
 
-        volume
-            .scan(opts.max_records, &mut visit)
-            .with_context(|| format!("scan the MFT of {}", opts.drive))?
-    };
+        if !entry.header.flags.contains(EntryFlags::ALLOCATED) {
+            continue;
+        }
+        in_use += 1;
 
-    if stats.fixup_failures > 0 {
-        warnings.push(format!(
-            "{} record(s) failed the fixup check and were skipped",
-            stats.fixup_failures
-        ));
-    }
-    if volume.mft_mapped_bytes < volume.mft_valid_len {
-        warnings.push(format!(
-            "MFT runlist covers {} bytes but the volume reports {}; the MFT is \
-             probably fragmented or uses an $ATTRIBUTE_LIST, so the tail may be missed",
-            volume.mft_mapped_bytes, volume.mft_valid_len
-        ));
-    }
-
-    let mut orphans = 0u64;
-    let mut samples = Vec::with_capacity(candidates.len());
-    for entry in &candidates {
-        // A record whose parent chain never reaches the root is parented under a
-        // directory that has since been deleted. It exists, but has no path.
-        let Some(path) = resolve_path(&nodes, entry.record_number, &opts.drive) else {
-            orphans += 1;
+        let Some(mut record) = file_record(&entry) else {
+            if entry.header.base_reference.entry == 0 {
+                nameless += 1;
+            }
             continue;
         };
-        let path = Some(path);
-        match volume.read_file(entry, opts.size_limit) {
+
+        // Fetching extension records costs a random read per extension, and
+        // measured 7.4 s for the 34.5 k extensions on this volume, so it is
+        // opt-in rather than part of the sequential scan.
+        if opts.resolve_extensions && record.has_attribute_list {
+            attribute_lists += 1;
+            let extensions = random.extensions_of(&entry);
+            ext_entries += extensions.len() as u64;
+            for extension in &extensions {
+                record.merge_names(extension);
+            }
+        }
+
+        let parent = match parent_of(&entry) {
+            Some(parent) => parent,
+            None => {
+                // Extension records carry no name of their own and are skipped
+                // here; a base record without one cannot be indexed by name.
+                if entry.header.base_reference.entry == 0 {
+                    nameless += 1;
+                }
+                continue;
+            }
+        };
+        record.parent_record = parent;
+
+        if record.is_dir {
+            dirs += 1;
+            continue;
+        }
+        files += 1;
+
+        if record.size == 0 || record.size > opts.size_limit {
+            continue;
+        }
+
+        eligible_files += 1;
+        eligible_bytes = eligible_bytes.saturating_add(record.size);
+
+        if record.is_compressed || record.is_encrypted {
+            unsupported += 1;
+            continue;
+        }
+
+        // Keep the largest files: tiny ones are resident, so they would never
+        // exercise the runlist read path this demo is about.
+        if candidates.len() < opts.samples {
+            let path = resolve(&mut random, &entry, &opts.drive);
+            candidates.push((record, path));
+        } else if let Some((weakest, _)) = candidates
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (candidate, _))| candidate.size)
+            && record.size > candidates[weakest].0.size
+        {
+            let path = resolve(&mut random, &entry, &opts.drive);
+            candidates[weakest] = (record, path);
+        }
+    }
+
+    let mapped = volume.mft_mapped_bytes();
+    if mapped < volume.mft_valid_len {
+        warnings.push(format!(
+            "MFT runlist covers {mapped} bytes but the volume reports {}; the MFT \
+             is probably fragmented, so the tail may be missed",
+            volume.mft_valid_len
+        ));
+    }
+    if attribute_lists > 0 {
+        warnings.push(format!(
+            "{attribute_lists} record(s) carried an $ATTRIBUTE_LIST, \
+             {ext_entries} extension record(s) merged in"
+        ));
+    }
+    if read_errors > 0 {
+        warnings.push(format!("{read_errors} record(s) could not be parsed"));
+    }
+
+    let mut samples = Vec::with_capacity(candidates.len());
+    for (record, path) in &candidates {
+        match volume.read_file(record, opts.size_limit) {
             Ok(bytes) => samples.push(Sample {
-                path,
-                size: entry.size,
+                path: path.clone(),
+                size: record.size,
                 bytes_read: bytes.len(),
-                resident: entry.resident_data.is_some(),
+                resident: record.resident_data.is_some(),
                 preview: preview_of(&bytes),
                 error: None,
             }),
             Err(err) => samples.push(Sample {
-                path,
-                size: entry.size,
+                path: path.clone(),
+                size: record.size,
                 bytes_read: 0,
-                resident: entry.resident_data.is_some(),
+                resident: record.resident_data.is_some(),
                 preview: String::new(),
-                // `{:#}` renders the whole anyhow chain on one line: the outer
-                // context first, then the root cause.
+                // `{:#}` renders the whole anyhow chain on one line.
                 error: Some(format!("{err:#}")),
             }),
         }
-    }
-
-    if orphans > 0 {
-        warnings.push(format!(
-            "{orphans} eligible file(s) had no resolvable path and were skipped"
-        ));
     }
 
     Ok(DemoReport {
@@ -1211,13 +1169,16 @@ pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
         bytes_per_cluster: volume.bytes_per_cluster,
         bytes_per_record: volume.bytes_per_record,
         mft_valid_len: volume.mft_valid_len,
-        mft_mapped_bytes: volume.mft_mapped_bytes,
-        stats,
+        mft_mapped_bytes: mapped,
+        records,
+        in_use,
+        read_errors,
         files,
         dirs,
         eligible_files,
         eligible_bytes,
-        unsupported: unsupported_count,
+        unsupported,
+        nameless,
         samples,
         warnings,
     })
@@ -1227,157 +1188,206 @@ pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
 mod tests {
     use super::*;
 
+    /// Build a syntactically valid 1 KiB MFT record around the given attributes.
+    fn record(attributes: &[Vec<u8>], flags: u16, base_entry: u64) -> Vec<u8> {
+        let mut buf = vec![0u8; 1024];
+        const USA_OFFSET: usize = 0x30;
+        let first = 0x38usize;
+
+        buf[0..4].copy_from_slice(b"FILE");
+        buf[0x04..0x06].copy_from_slice(&(USA_OFFSET as u16).to_le_bytes());
+        buf[0x06..0x08].copy_from_slice(&3u16.to_le_bytes()); // 2 sectors + usa
+        buf[0x10..0x12].copy_from_slice(&7u16.to_le_bytes()); // sequence
+        buf[0x12..0x14].copy_from_slice(&1u16.to_le_bytes()); // link count
+        buf[0x14..0x16].copy_from_slice(&(first as u16).to_le_bytes());
+        buf[0x16..0x18].copy_from_slice(&flags.to_le_bytes());
+        buf[0x1C..0x20].copy_from_slice(&1024u32.to_le_bytes());
+        buf[0x20..0x28].copy_from_slice(&base_entry.to_le_bytes());
+
+        let mut offset = first;
+        for attribute in attributes {
+            buf[offset..offset + attribute.len()].copy_from_slice(attribute);
+            offset += attribute.len();
+        }
+        buf[offset..offset + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        buf[0x18..0x1C].copy_from_slice(&((offset + 4) as u32).to_le_bytes());
+
+        // Update sequence array: [usn, saved word 0, saved word 1].
+        let usn = 0x0005u16;
+        buf[USA_OFFSET..USA_OFFSET + 2].copy_from_slice(&usn.to_le_bytes());
+        buf[510..512].copy_from_slice(&usn.to_le_bytes());
+        buf[1022..1024].copy_from_slice(&usn.to_le_bytes());
+
+        buf
+    }
+
+    /// A resident attribute, padded so the next header stays 8-byte aligned.
+    fn resident(ty: u32, value: &[u8]) -> Vec<u8> {
+        let len = (0x18 + value.len()).div_ceil(8) * 8;
+        let mut attr = vec![0u8; len];
+        attr[0..4].copy_from_slice(&ty.to_le_bytes());
+        attr[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        attr[0x10..0x14].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        attr[0x14..0x16].copy_from_slice(&0x18u16.to_le_bytes());
+        attr[0x18..0x18 + value.len()].copy_from_slice(value);
+        attr
+    }
+
+    fn file_name(parent_entry: u64, name: &str, namespace: u8) -> Vec<u8> {
+        let mut value = vec![0u8; 0x42];
+        value[0..8].copy_from_slice(&parent_entry.to_le_bytes());
+        value[0x40] = name.encode_utf16().count() as u8;
+        value[0x41] = namespace;
+        for unit in name.encode_utf16() {
+            value.extend_from_slice(&unit.to_le_bytes());
+        }
+        resident(0x30, &value)
+    }
+
+    /// A non-resident `$DATA` with one run: `clusters` clusters at `lcn`.
+    fn non_resident_data(lcn: u64, clusters: u64, real_size: u64) -> Vec<u8> {
+        let mut runlist = vec![0x21u8];
+        runlist.push(clusters as u8);
+        runlist.extend_from_slice(&(lcn as u16).to_le_bytes());
+        runlist.push(0x00);
+
+        let len = (0x40 + runlist.len()).div_ceil(8) * 8;
+        let mut attr = vec![0u8; len];
+        attr[0..4].copy_from_slice(&0x80u32.to_le_bytes());
+        attr[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        attr[8] = 1; // non-resident
+        attr[0x10..0x18].copy_from_slice(&0u64.to_le_bytes()); // start vcn
+        attr[0x18..0x20].copy_from_slice(&(clusters - 1).to_le_bytes()); // last vcn
+        attr[0x20..0x22].copy_from_slice(&0x40u16.to_le_bytes()); // runlist offset
+        attr[0x28..0x30].copy_from_slice(&(clusters * 4096).to_le_bytes()); // allocated
+        attr[0x30..0x38].copy_from_slice(&real_size.to_le_bytes());
+        attr[0x38..0x40].copy_from_slice(&real_size.to_le_bytes()); // initialized
+        attr[0x40..0x40 + runlist.len()].copy_from_slice(&runlist);
+        attr
+    }
+
+    fn parse(buf: Vec<u8>) -> MftEntry {
+        MftEntry::from_buffer(buf, 42).expect("record should parse")
+    }
+
     #[test]
-    fn runlist_single_run() {
-        // 0x21: one length byte, two offset bytes; 24 clusters at LCN 3.
-        let runs = parse_runlist(&[0x21, 24, 0x03, 0x00, 0x00]);
+    fn folds_resident_stream_into_a_row() {
+        let buf = record(
+            &[file_name(5, "hello.txt", 1), resident(0x80, b"abc")],
+            0x0001,
+            0,
+        );
+        let entry = parse(buf);
+
+        let record = file_record(&entry).expect("row");
+        assert_eq!(record.record_number, 42);
+        assert_eq!(record.sequence, 7);
+        assert_eq!(record.name, "hello.txt");
+        assert_eq!(parent_of(&entry), Some(5));
+        assert!(!record.is_dir);
+        assert_eq!(record.size, 3);
+        assert_eq!(record.resident_data.as_deref(), Some(&b"abc"[..]));
+    }
+
+    #[test]
+    fn folds_non_resident_stream_into_extents() {
+        let buf = record(
+            &[
+                file_name(5, "big.bin", 1),
+                non_resident_data(3, 24, 24 * 4096),
+            ],
+            0x0001,
+            0,
+        );
+        let entry = parse(buf);
+
+        let record = file_record(&entry).expect("row");
+        assert_eq!(entry.valid_fixup, Some(true));
+        assert_eq!(record.size, 24 * 4096);
         assert_eq!(
-            runs,
+            record.runs,
             vec![Run {
                 vcn: 0,
                 lcn: 3,
                 clusters: 24
             }]
         );
+        assert!(record.resident_data.is_none());
     }
 
     #[test]
-    fn runlist_negative_delta_is_sign_extended() {
-        // Second run starts 0x20 clusters before the first: 0xF0 as a signed
-        // byte is -16, so the second LCN is 32 - 16 = 16.
-        let runs = parse_runlist(&[0x11, 0x08, 0x20, 0x11, 0x10, 0xF0, 0x00]);
-        assert_eq!(runs.len(), 2);
+    fn skips_deleted_and_extension_records() {
+        let deleted = record(&[file_name(5, "gone.txt", 1)], 0x0000, 0);
+        assert!(file_record(&parse(deleted)).is_none());
+
+        let extension = record(&[file_name(5, "part.txt", 1)], 0x0001, 9);
+        assert!(file_record(&parse(extension)).is_none());
+    }
+
+    #[test]
+    fn merges_names_from_extension_records() {
+        let base = record(&[file_name(5, "one.txt", 1)], 0x0001, 0);
+        let extension = record(&[file_name(5, "two.txt", 1)], 0x0001, 42);
+
+        let mut record = file_record(&parse(base)).expect("row");
+        record.merge_names(&parse(extension));
+        assert_eq!(record.name, "one.txt");
+        assert_eq!(record.other_names, vec!["two.txt".to_string()]);
         assert_eq!(
-            runs[0],
-            Run {
-                vcn: 0,
-                lcn: 32,
-                clusters: 8
-            }
+            record.names().collect::<Vec<_>>(),
+            vec!["one.txt", "two.txt"]
         );
+    }
+
+    #[test]
+    fn skips_dos_namespace_aliases() {
+        let buf = record(
+            &[
+                file_name(5, "PROGRA~1", 2),
+                file_name(5, "Program Files", 1),
+            ],
+            0x0001,
+            0,
+        );
+        let record = file_record(&parse(buf)).expect("row");
+        assert_eq!(record.name, "Program Files");
+        assert!(record.other_names.is_empty());
+    }
+
+    #[test]
+    fn sparse_holes_advance_vcn_but_produce_no_extent() {
+        let data_runs = vec![
+            DataRun {
+                lcn_offset: 32,
+                lcn_length: 8,
+                run_type: RunType::Standard,
+            },
+            DataRun {
+                lcn_offset: 0,
+                lcn_length: 5,
+                run_type: RunType::Sparse,
+            },
+            DataRun {
+                lcn_offset: 16,
+                lcn_length: 16,
+                run_type: RunType::Standard,
+            },
+        ];
+
         assert_eq!(
-            runs[1],
-            Run {
-                vcn: 8,
-                lcn: 16,
-                clusters: 16
-            }
+            runs_from(&data_runs),
+            vec![
+                Run {
+                    vcn: 0,
+                    lcn: 32,
+                    clusters: 8
+                },
+                Run {
+                    vcn: 13,
+                    lcn: 16,
+                    clusters: 16
+                },
+            ]
         );
-    }
-
-    #[test]
-    fn runlist_sparse_hole_consumes_vcn() {
-        // 0x01: one length byte, zero offset bytes -> a hole of 5 clusters.
-        let runs = parse_runlist(&[0x01, 0x05, 0x11, 0x02, 0x40, 0x00]);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].vcn, 5);
-        assert_eq!(runs[0].lcn, 0x40);
-    }
-
-    #[test]
-    fn runlist_rejects_truncated_entry() {
-        // Header claims two offset bytes but only one follows.
-        let runs = parse_runlist(&[0x21, 0x04]);
-        assert!(runs.is_empty());
-    }
-
-    #[test]
-    fn fixup_detects_torn_sector() {
-        let sector = 512usize;
-        let mut record = vec![0u8; 1024];
-
-        record[0..4].copy_from_slice(b"FILE");
-        record[0x04..0x06].copy_from_slice(&0x30u16.to_le_bytes());
-        record[0x06..0x08].copy_from_slice(&3u16.to_le_bytes());
-
-        // USA: [usn, saved0, saved1]
-        record[0x30..0x32].copy_from_slice(&0xABCDu16.to_le_bytes());
-        record[0x32..0x34].copy_from_slice(&0x1111u16.to_le_bytes());
-        record[0x34..0x36].copy_from_slice(&0x2222u16.to_le_bytes());
-
-        // Both sectors carry the matching update sequence number.
-        record[sector - 2..sector].copy_from_slice(&0xABCDu16.to_le_bytes());
-        record[2 * sector - 2..2 * sector].copy_from_slice(&0xABCDu16.to_le_bytes());
-
-        let mut torn = record.clone();
-        torn[2 * sector - 2..2 * sector].copy_from_slice(&0x9999u16.to_le_bytes());
-
-        assert!(
-            !apply_fixups(&mut torn, sector),
-            "torn record must be rejected"
-        );
-
-        assert!(apply_fixups(&mut record, sector));
-        // The original bytes are restored.
-        assert_eq!(&record[sector - 2..sector], &[0x11, 0x11]);
-        assert_eq!(&record[2 * sector - 2..2 * sector], &[0x22, 0x22]);
-    }
-
-    #[test]
-    fn fixup_rejects_out_of_bounds_usa() {
-        let mut record = vec![0u8; 512];
-        record[0x04..0x06].copy_from_slice(&0x7FFFu16.to_le_bytes());
-        record[0x06..0x08].copy_from_slice(&3u16.to_le_bytes());
-        assert!(!apply_fixups(&mut record, 512));
-    }
-
-    #[test]
-    fn parse_record_extracts_name_and_size() {
-        let mut record = vec![0u8; 1024];
-        record[0..4].copy_from_slice(b"FILE");
-        record[0x10..0x12].copy_from_slice(&7u16.to_le_bytes()); // sequence
-        record[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes()); // first attr
-        record[0x16..0x18].copy_from_slice(&1u16.to_le_bytes()); // in use
-        record[0x20..0x28].copy_from_slice(&0u64.to_le_bytes()); // base ref
-
-        // $FILE_NAME, resident, name "a.txt"
-        let fn_off = 0x38usize;
-        record[fn_off..fn_off + 4].copy_from_slice(&0x30u32.to_le_bytes());
-        record[fn_off + 4..fn_off + 8].copy_from_slice(&0x70u32.to_le_bytes());
-        record[fn_off + 9] = 0; // no attribute name
-        record[fn_off + 0x14..fn_off + 0x16].copy_from_slice(&0x18u16.to_le_bytes());
-        let fn_val = fn_off + 0x18;
-        record[fn_val..fn_val + 8].copy_from_slice(&0x0005_0000_0000_0005u64.to_le_bytes());
-        record[fn_val + 0x40] = 5; // name length in chars
-        record[fn_val + 0x41] = 1; // Win32 namespace
-        for (i, ch) in "a.txt".encode_utf16().enumerate() {
-            record[fn_val + 0x42 + i * 2..fn_val + 0x44 + i * 2].copy_from_slice(&ch.to_le_bytes());
-        }
-
-        // $DATA, resident, 3 bytes
-        let data_off = fn_off + 0x70;
-        record[data_off..data_off + 4].copy_from_slice(&0x80u32.to_le_bytes());
-        record[data_off + 4..data_off + 8].copy_from_slice(&0x20u32.to_le_bytes());
-        record[data_off + 0x10..data_off + 0x14].copy_from_slice(&3u32.to_le_bytes());
-        record[data_off + 0x14..data_off + 0x16].copy_from_slice(&0x18u16.to_le_bytes());
-        record[data_off + 0x18..data_off + 0x1B].copy_from_slice(b"abc");
-
-        // End marker
-        let end = data_off + 0x20;
-        record[end..end + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
-
-        let entry = parse_record(&record, 42).expect("record should parse");
-        assert_eq!(entry.record_number, 42);
-        assert_eq!(entry.sequence, 7);
-        assert_eq!(entry.file_ref, (7u64 << 48) | 42);
-        assert_eq!(entry.primary_name(), Some("a.txt"));
-        assert_eq!(entry.primary_parent_record(), 5);
-        assert_eq!(entry.size, 3);
-        assert!(!entry.is_dir);
-        assert_eq!(entry.resident_data.as_deref(), Some(&b"abc"[..]));
-    }
-
-    #[test]
-    fn parse_record_skips_deleted_and_extension_records() {
-        let mut deleted = vec![0u8; 1024];
-        deleted[0..4].copy_from_slice(b"FILE");
-        deleted[0x16..0x18].copy_from_slice(&0u16.to_le_bytes()); // not in use
-        assert!(parse_record(&deleted, 1).is_none());
-
-        let mut extension = vec![0u8; 1024];
-        extension[0..4].copy_from_slice(b"FILE");
-        extension[0x16..0x18].copy_from_slice(&1u16.to_le_bytes());
-        extension[0x20..0x28].copy_from_slice(&9u64.to_le_bytes()); // base ref set
-        assert!(parse_record(&extension, 2).is_none());
     }
 }

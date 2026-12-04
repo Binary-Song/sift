@@ -35,11 +35,16 @@ fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(MAX_READ_BYTES);
 
+    let resolve_extensions = args
+        .next()
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
     let opts = DemoOptions {
         drive: drive.clone(),
         size_limit,
         samples,
-        max_records: None,
+        resolve_extensions,
     };
 
     println!("scanning {drive} ...");
@@ -65,11 +70,12 @@ fn main() -> anyhow::Result<()> {
 
     println!();
     println!("scan");
-    println!("  records read      {}", report.stats.records);
-    println!("  records in use    {}", report.stats.in_use);
-    println!("  fixup failures    {}", report.stats.fixup_failures);
+    println!("  records read      {}", report.records);
+    println!("  records in use    {}", report.in_use);
+    println!("  read errors       {}", report.read_errors);
     println!("  files             {}", report.files);
     println!("  directories       {}", report.dirs);
+    println!("  nameless          {}", report.nameless);
     println!(
         "  eligible (<= {})  {} files, {} total",
         human(size_limit),
