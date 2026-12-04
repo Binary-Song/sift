@@ -375,6 +375,105 @@
   </text>
 
 </svg>
+
+<!-- ================================================================ -->
+<!-- FIGURE 3 : the three address spaces                              -->
+<!-- ================================================================ -->
+<svg viewBox="0 0 1600 860" role="img"
+     aria-label="三种地址：记录引用、VCN、LCN">
+
+  <!-- A. record references -->
+  <text class="t-title" x="40" y="44">三种「地址」：记录引用 / VCN / LCN</text>
+  <text class="t-sub"   x="40" y="68">记录引用指向 MFT 里的记录；runlist 把流内的 VCN 翻译成卷上的 LCN。两者是完全独立的编号空间。</text>
+
+  <text class="t-zone" x="40" y="108">① 记录引用（逻辑地址）：48 位记录号 + 16 位序列号 → 指向 MFT 里的一条记录</text>
+
+  <!-- group 1 -->
+  <rect x="60" y="130" width="170" height="52" rx="7" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="145" y="161" text-anchor="middle">记录 #42</text>
+  <text class="t-mono-s" x="145" y="196" text-anchor="middle">$FILE_NAME.parent</text>
+  <path d="M 238 156 H 292" stroke="#475569" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+  <rect x="300" y="130" width="170" height="52" rx="7" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="385" y="155" text-anchor="middle">记录 #5</text>
+  <text class="t-mono-s" x="385" y="172" text-anchor="middle">父目录</text>
+
+  <!-- group 2 -->
+  <rect x="560" y="130" width="170" height="52" rx="7" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="645" y="155" text-anchor="middle">记录 #88</text>
+  <text class="t-mono-s" x="645" y="172" text-anchor="middle">扩展记录</text>
+  <text class="t-mono-s" x="645" y="196" text-anchor="middle">header.base_reference</text>
+  <path d="M 738 156 H 792" stroke="#475569" stroke-width="1.8" fill="none" marker-end="url(#arrow)"/>
+  <rect x="800" y="130" width="170" height="52" rx="7" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="885" y="155" text-anchor="middle">记录 #42</text>
+  <text class="t-mono-s" x="885" y="172" text-anchor="middle">base 记录</text>
+
+  <!-- group 3 -->
+  <rect x="1060" y="130" width="170" height="52" rx="7" fill="#fef3c7" stroke="#d97706"/>
+  <text class="t-mono" x="1145" y="155" text-anchor="middle">$AL 条目</text>
+  <text class="t-mono-s" x="1145" y="172" text-anchor="middle">在记录 #42 里</text>
+  <text class="t-mono-s" x="1145" y="196" text-anchor="middle">条目.file_reference</text>
+  <path d="M 1238 156 H 1292" stroke="#d97706" stroke-width="1.8" fill="none" marker-end="url(#amber)"/>
+  <rect x="1300" y="130" width="170" height="52" rx="7" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="1385" y="155" text-anchor="middle">记录 #100</text>
+  <text class="t-mono-s" x="1385" y="172" text-anchor="middle">属性所在的记录</text>
+
+  <text class="t-caption" x="40" y="228">这三种都是同一个东西：记录引用。它们不涉及 LCN——记录在 MFT 里的位置是按「第几条」算的，不是按盘上第几簇算的。</text>
+
+  <line x1="40" y1="252" x2="1560" y2="252" stroke="#e2e8f0"/>
+
+  <!-- B. runlist -->
+  <text class="t-zone" x="40" y="288">② runlist（物理地址）：把「流里第几簇」翻译成「卷上第几簇」</text>
+
+  <!-- VCN rail -->
+  <text class="t-small" x="40" y="330">VCN 轴　（流内位置）</text>
+  <rect x="120" y="340" width="260" height="48" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="250" y="370" text-anchor="middle">vcn 0..99</text>
+  <rect x="460" y="340" width="260" height="48" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="590" y="370" text-anchor="middle">vcn 100..199</text>
+  <rect x="800" y="340" width="260" height="48" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="930" y="370" text-anchor="middle">vcn 200..299</text>
+
+  <text class="t-mono-s" x="1110" y="360">文件偏移 = vcn × 4096</text>
+  <text class="t-mono-s" x="1110" y="380">簇 0 是流的第一簇</text>
+
+  <!-- arrows VCN -> LCN -->
+  <path d="M 250 388 V 520" stroke="#2563eb" stroke-width="1.8" fill="none" marker-end="url(#arrow-blue)"/>
+
+  <path d="M 590 388 L 650 520" stroke="#2563eb" stroke-width="1.8" fill="none" marker-end="url(#arrow-blue)"/>
+
+  <path d="M 930 388 L 1030 520" stroke="#2563eb" stroke-width="1.8" fill="none" marker-end="url(#arrow-blue)"/>
+
+  <!-- LCN rail -->
+  <text class="t-small" x="40" y="500">LCN 轴　（卷内位置）</text>
+  <rect x="120" y="520" width="260" height="48" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="250" y="550" text-anchor="middle">LCN 900..1199</text>
+  <rect x="600" y="520" width="260" height="48" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="730" y="550" text-anchor="middle">LCN 4000..4099</text>
+  <rect x="960" y="520" width="260" height="48" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="1090" y="550" text-anchor="middle">LCN 1200..1299</text>
+
+  <text class="t-mono-s" x="1110" y="600">卷偏移 = lcn × 4096</text>
+  <text class="t-mono-s" x="1110" y="620">簇 0 是引导扇区</text>
+
+  <text class="t-caption" x="120" y="608">每条 run =（簇数, 起始 LCN）：100 簇 @ 900　/　100 簇 @ 4000　/　100 簇 @ 1200。三条连线是被打乱的 —— 流的第 100 簇落在盘的最后面，物理顺序与文件顺序无关。</text>
+
+  <!-- C. conclusion -->
+  <line x1="40" y1="660" x2="1560" y2="660" stroke="#e2e8f0"/>
+  <text class="t-zone" x="40" y="692">所以</text>
+
+  <rect x="40" y="706" width="740" height="92" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="734">记录引用 ──► MFT 里的某条记录（按记录号）</text>
+  <text class="t-caption" x="60" y="762">$FILE_NAME.parent · base_reference · $AL 条目 · $INDEX 条目</text>
+  <text class="t-caption" x="60" y="784">序列号让「记录被复用」可被检测出来</text>
+
+  <rect x="820" y="706" width="740" height="92" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="840" y="734">runlist ──► 卷上的簇区间（按 LCN）</text>
+  <text class="t-caption" x="840" y="762">$DATA · $INDEX_ALLOCATION · 非驻留的 $ATTRIBUTE_LIST</text>
+  <text class="t-caption" x="840" y="784">偏移是相对上一个 run 的有符号增量，所以要累加</text>
+
+  <text class="t-small" x="40" y="836">代码里各一个类型：记录引用 → entry.header.base_reference / file_name.parent；runlist → Run { vcn, lcn, clusters }。</text>
+
+</svg>
 </div>
 </body>
 </html>

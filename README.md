@@ -19,11 +19,10 @@ created under `crates/` to join the build.
 
 ## Docs
 
-- [`docs/ntfs-attribute-list.html`](docs/ntfs-attribute-list.html) — two diagrams
-  in one page. The first shows how `$ATTRIBUTE_LIST` points at extension records
-  and why names and data segments are reassembled differently; the second covers
-  the variant where `$ATTRIBUTE_LIST` is itself non-resident, so its entries sit
-  in clusters outside the MFT stream and force a full-table scan.
+- [`docs/ntfs-attribute-list.html`](docs/ntfs-attribute-list.html) — three
+  diagrams in one page: how `$ATTRIBUTE_LIST` points at extension records; the
+  variant where the list is itself non-resident and forces a full-table scan; and
+  the three address spaces (record references, VCN, LCN).
 
 ## Development
 
