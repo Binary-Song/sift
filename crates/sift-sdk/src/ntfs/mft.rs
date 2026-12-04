@@ -102,7 +102,18 @@ pub(crate) fn runs_from(entry: &MftEntry) -> Vec<Run> {
     let mut segments = Vec::new();
 
     for attribute in entry.iter_attributes().flatten() {
-        // Unnamed `$DATA` only: alternate data streams have their own extents.
+        // Unnamed `$DATA` only. `header.name` is the *stream* name, not the
+        // file's: NTFS lets one record carry several independent streams
+        // (`report.pdf` alongside `report.pdf:Zone.Identifier`). Each stream has
+        // its own runlist and its own VCN numbering starting at 0, so folding a
+        // named one in would produce two extents both claiming VCN 0 and the
+        // merge would be silently wrong — wrong bytes, no error. Alternate data
+        // streams are therefore dropped rather than merged; their content is not
+        // reachable through this API.
+        //
+        // A *split* main stream still passes this filter: its segments are all
+        // unnamed, which is why the loop collects them instead of returning the
+        // first.
         if attribute.header.type_code != MftAttributeType::DATA || !attribute.header.name.is_empty()
         {
             continue;
@@ -273,7 +284,8 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
                 mft_modified = info.mft_modified;
                 accessed = info.accessed;
             }
-            // The unnamed stream only; alternate data streams are skipped.
+            // Main stream only; `runs_from` explains why alternate streams are
+            // skipped rather than merged.
             _ if attribute.header.type_code == MftAttributeType::DATA
                 && attribute.header.name.is_empty() =>
             {
