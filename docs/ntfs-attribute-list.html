@@ -39,7 +39,11 @@
   .t-caption { font-size: 12px; fill: #64748b; }
   /* the kind-of-thing labels: every box says what it is */
   .t-tag     { font-size: 10.5px; font-weight: 700; fill: #7b8794; letter-spacing: .08em; }
-</style>
+  .t-card    { font-size: 14px; font-weight: 700; fill: #1e293b; }
+  .t-step    { font-size: 12.5px; fill: #334155; }
+  .t-cost    { font-size: 12.5px; fill: #b45309; font-weight: 600; }
+  .t-good    { font-size: 12.5px; fill: #15803d; font-weight: 600; }
+  .t-warn    { font-size: 12px; font-weight: 600; fill: #dc2626; }</style>
 </head>
 <body>
 <div class="sheet">
@@ -254,9 +258,9 @@
 
   <line x1="56" y1="900" x2="456" y2="900" stroke="#fdba74"/>
 
-  <text class="t-small" x="56" y="926">这一层单独画了一张图，见：</text>
-  <text class="t-mono-s" x="56" y="950">docs/ntfs-attribute-list-nonresident.html</text>
-  <text class="t-small" x="56" y="982">扫码全表那一步实测 7.4 秒。</text>
+  <text class="t-small" x="56" y="926">这一层单独画在下方第二张图。</text>
+  
+  <text class="t-small" x="56" y="966">扫码全表那一步实测 7.4 秒。</text>
   <!-- ================= footer ================= -->
   <line x1="36" y1="1044" x2="1564" y2="1044" stroke="#e2e8f0"/>
 
@@ -265,6 +269,109 @@
   </text>
   <text class="t-caption" x="36" y="1092">
     对应代码：file_record() 只走 base 记录（左上那条链）；extensions_of() 才跟随目录页，而且目前只补名字，不补 0x80 的数据段。
+  </text>
+
+</svg>
+<div style="height:1px;background:#e2e8f0;margin:20px 24px;"></div>
+<svg viewBox="0 0 1600 1000" role="img"
+     aria-label="$ATTRIBUTE_LIST 非常驻时，目录页内容落在 MFT 之外的数据簇里">
+
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+            orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker>
+    <marker id="amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+            orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#d97706"/></marker>
+    <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+            orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/></marker>
+  </defs>
+
+  <!-- ============ title ============ -->
+  <text class="t-title" x="40" y="44">变体：$ATTRIBUTE_LIST 自己也非常驻</text>
+  <text class="t-sub"   x="40" y="68">目录页本身长大了，装不进记录，于是它的内容被放到卷的普通数据簇里 —— 而那里不在「$MFT 这条流」的地址空间内。</text>
+
+  <!-- ============ ① 记录里的样子 ============ -->
+  <rect x="40" y="96" width="760" height="196" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-zone" x="60" y="122">① 记录 #42 内部：一条非驻留的属性</text>
+
+  <rect x="60" y="140" width="720" height="132" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t-mono" x="76" y="168">$ATTRIBUTE_LIST　type 0x20</text>
+  <text class="t-tag"  x="764" y="168" text-anchor="end">属性</text>
+
+  <text class="t-mono" x="76" y="196">非驻留标志 = 1　　　lowest_vcn = 0</text>
+  <text class="t-mono" x="76" y="222">real_size = 2048 B　　runlist → LCN 5000 · 4 簇</text>
+
+  <text class="t-small" x="76" y="250">↑ 和普通 $DATA 一样：记录里只剩「地图」，内容在簇里</text>
+
+  <path d="M 420 292 V 330" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#amber)"/>
+  <text class="t-small" x="432" y="316">runlist 指向下面这块磁盘区域</text>
+
+  <!-- ============ ② 卷的地址空间 ============ -->
+  <rect x="40" y="340" width="1520" height="220" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-zone" x="60" y="364">② 卷的地址空间：解析器只拿到其中一段</text>
+
+  <!-- the volume band -->
+  <rect x="80" y="436" width="1440" height="52" rx="6" fill="#eef2f7" stroke="#cbd5e1"/>
+  <!-- MFT region -->
+  <rect x="80" y="436" width="520" height="52" rx="6" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="96" y="468">MFT ＝ 记录数组（$MFT 这个文件的数据）</text>
+  <!-- the attribute-list clusters -->
+  <rect x="1180" y="436" width="180" height="52" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t-mono" x="1196" y="458">$AL 内容的</text>
+  <text class="t-mono" x="1196" y="478">4 个簇</text>
+
+  <!-- parser's view -->
+  <rect x="64" y="416" width="552" height="92" rx="8" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="7 5"/>
+  <text class="t-mono-s" x="64" y="408">解析器手里的 Read + Seek：只有 $MFT 这条流</text>
+
+  <!-- the miss -->
+  <circle cx="1270" cy="404" r="13" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+  <text x="1270" y="409" text-anchor="middle" fill="#dc2626" font-size="15" font-weight="700">✗</text>
+  <text class="t-warn" x="1292" y="409">不在 $MFT 流里 → 解析器读不到</text>
+
+  <!-- ticks -->
+  <text class="t-mono-s" x="80" y="524">簇 0</text>
+  <text class="t-mono-s" x="520" y="524">MFT 结束</text>
+  <text class="t-mono-s" x="1210" y="524">簇 5000</text>
+  <text class="t-mono-s" x="1500" y="524" text-anchor="end">卷末</text>
+
+  <text class="t-small" x="80" y="548">蓝虚线框 = 解析器能寻址的范围。它只知道 MFT 的 runlist，不知道别的簇。</text>
+
+  <!-- ============ ③ 两条路 ============ -->
+  <text class="t-zone" x="40" y="596">③ 于是有两种做法</text>
+
+  <!-- path A -->
+  <rect x="40" y="612" width="740" height="330" rx="10" fill="#fff7ed" stroke="#fdba74"/>
+  <text class="t-card" x="64" y="644">路 A · 解析器目前的做法（绕路）</text>
+
+  <text class="t-step" x="64" y="678">1. 想读目录页 → 它不在 MFT 流里，放弃</text>
+  <text class="t-step" x="64" y="708">2. 改为顺序扫过整张 MFT</text>
+  <text class="t-step" x="64" y="738">3. 每条记录只读头部 base_reference（48 字节）</text>
+  <text class="t-step" x="64" y="768">4. 建一张索引：base_ref → [记录号]</text>
+  <text class="t-step" x="64" y="798">5. 取 base_ref == 42 的，就是它的扩展记录</text>
+
+  <text class="t-cost" x="64" y="844">代价：实测 7.4 秒，且索引要常驻内存</text>
+  <text class="t-small" x="64" y="872">（这块盘 34.5 k 条扩展记录；索引只建一次，之后复用）</text>
+  <text class="t-small" x="64" y="898">缺点：扫的不是「这个文件的扩展记录」，而是「全盘有哪些扩展记录」</text>
+
+  <!-- path B -->
+  <rect x="820" y="612" width="740" height="330" rx="10" fill="#f0fdf4" stroke="#86efac"/>
+  <text class="t-card" x="844" y="644">路 B · 我们其实能直接做的（直路）</text>
+
+  <text class="t-step" x="844" y="678">1. 从属性头拿到 runlist：LCN 5000，4 簇</text>
+  <text class="t-step" x="844" y="708">2. volume.read_at(5000 × 4096, 4 × 4096)</text>
+  <text class="t-step" x="844" y="738">3. 得到 2 KiB 目录页原始字节</text>
+  <text class="t-step" x="844" y="768">4. 按 26 字节 + 名字长度切条目</text>
+  <text class="t-step" x="844" y="798">5. 之后和「常驻」情况完全一样，没有任何区别</text>
+
+  <text class="t-good" x="844" y="844">代价：一次读，微秒级，不需要扫全表</text>
+  <text class="t-small" x="844" y="872">为什么现在做不到：解析器的接口是「给我一条 Read + Seek」，</text>
+  <text class="t-small" x="844" y="892">而我们喂给它的只有 MFT 流 —— 它看不到卷的其它部分。</text>
+  <text class="t-small" x="844" y="918">我们有 Volume，能按 LCN 读任意簇。缺的只是没把这层接上去。</text>
+
+  <!-- ============ footer ============ -->
+  <line x1="40" y1="962" x2="1560" y2="962" stroke="#e2e8f0"/>
+  <text class="t-small" x="40" y="982">
+    对应代码：Mft::extensions_of → MftParser::get_extension_entries；其中 needs_scan 分支就是路 A。路 B 尚未实现，它需要的 read_at 与 runs_with_base 都已经有了。
   </text>
 
 </svg>
