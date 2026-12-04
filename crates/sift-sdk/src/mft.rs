@@ -35,6 +35,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
 use anyhow::{Context, Result, bail, ensure};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 
 /// Upper bound on how many bytes of a single file this demo will read.
 pub const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
@@ -42,161 +43,127 @@ pub const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
 /// Mask that extracts the record number out of a 64-bit file reference.
 const RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 
-/// Win32 `ERROR_ACCESS_DENIED`, the one failure worth explaining to the user.
-const ERROR_ACCESS_DENIED: i32 = 5;
-
 // ---------------------------------------------------------------------------
 // Win32 bindings
 // ---------------------------------------------------------------------------
 
-/// Raw `kernel32` entry points. Everything unsafe lives in this module.
+/// Thin wrappers over the official `windows` bindings.
+///
+/// These exist so the rest of the file can talk in `io::Result` and slices
+/// instead of raw pointers and `BOOL`s; all `unsafe` stays inside this module.
 mod sys {
-    use core::ffi::c_void;
     use std::io;
 
-    pub const GENERIC_READ: u32 = 0x8000_0000;
-    pub const FILE_SHARE_READ: u32 = 0x0000_0001;
-    pub const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-    pub const OPEN_EXISTING: u32 = 3;
-    pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
-    pub const INVALID_HANDLE_VALUE: isize = -1;
-    pub const ERROR_HANDLE_EOF: i32 = 38;
-    pub const FSCTL_GET_NTFS_VOLUME_DATA: u32 = 0x0009_0064;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        ReadFile,
+    };
+    use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+    use windows::Win32::System::Ioctl::FSCTL_GET_NTFS_VOLUME_DATA;
+    use windows::core::PCWSTR;
 
     /// Size of `NTFS_VOLUME_DATA_BUFFER`.
     pub const NTFS_VOLUME_DATA_LEN: usize = 96;
 
-    /// `OVERLAPPED`, used purely to carry a 64-bit read offset.
-    #[repr(C)]
-    pub struct Overlapped {
-        pub internal: usize,
-        pub internal_high: usize,
-        pub offset: u32,
-        pub offset_high: u32,
-        pub h_event: isize,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateFileW(
-            lp_file_name: *const u16,
-            desired_access: u32,
-            share_mode: u32,
-            security_attributes: *const c_void,
-            creation_disposition: u32,
-            flags_and_attributes: u32,
-            template_file: isize,
-        ) -> isize;
-
-        fn DeviceIoControl(
-            device: isize,
-            io_control_code: u32,
-            in_buffer: *const c_void,
-            in_buffer_size: u32,
-            out_buffer: *mut c_void,
-            out_buffer_size: u32,
-            bytes_returned: *mut u32,
-            overlapped: *mut c_void,
-        ) -> i32;
-
-        fn ReadFile(
-            file: isize,
-            buffer: *mut c_void,
-            bytes_to_read: u32,
-            bytes_read: *mut u32,
-            overlapped: *mut Overlapped,
-        ) -> i32;
-
-        fn CloseHandle(object: isize) -> i32;
+    /// Convert a `windows` error into `io::Error`, keeping the Win32 code.
+    ///
+    /// Win32 failures surface as `HRESULT_FROM_WIN32` (`0x8007_xxxx`), and
+    /// preserving the low 16 bits lets callers keep matching on
+    /// `ERROR_ACCESS_DENIED` instead of on an opaque HRESULT.
+    fn to_io(err: windows::core::Error) -> io::Error {
+        let hresult = err.code().0 as u32;
+        if hresult >> 16 == 0x8007 {
+            io::Error::from_raw_os_error((hresult & 0xFFFF) as i32)
+        } else {
+            io::Error::other(err)
+        }
     }
 
     /// Open a device path read-only.
-    pub fn open_read(path: &[u16]) -> io::Result<isize> {
-        let handle = unsafe {
+    pub fn open_read(path: &[u16]) -> io::Result<HANDLE> {
+        // SAFETY: `path` is NUL-terminated by the caller and outlives the call.
+        unsafe {
             CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ,
+                PCWSTR(path.as_ptr()),
+                0x8000_0000, // GENERIC_READ
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
+                None,
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL,
-                0,
+                None,
             )
-        };
-
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
         }
-        Ok(handle)
+        .map_err(to_io)
     }
 
     /// Close a handle returned by [`open_read`].
-    pub fn close(handle: isize) {
-        if handle != INVALID_HANDLE_VALUE {
-            unsafe {
-                CloseHandle(handle);
-            }
+    pub fn close(handle: HANDLE) {
+        // SAFETY: the handle came from `open_read` and is closed exactly once,
+        // because the owner is a guard with a `Drop` impl.
+        unsafe {
+            let _ = CloseHandle(handle);
         }
     }
 
     /// Positioned read. Returns `Ok(0)` at end of device.
-    pub fn read_at(handle: isize, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        // ReadFile takes a 32-bit length; callers never ask for more than a few
-        // megabytes, but keep the clamp so a bug cannot truncate silently.
-        let len = buf.len().min(u32::MAX as usize) as u32;
-        let mut overlapped = Overlapped {
-            internal: 0,
-            internal_high: 0,
-            offset: offset as u32,
-            offset_high: (offset >> 32) as u32,
-            h_event: 0,
+    pub fn read_at(handle: HANDLE, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        // The `windows` wrapper derives the byte count from the slice length,
+        // which must fit in a u32. Callers here pass at most a few megabytes.
+        debug_assert!(buf.len() <= u32::MAX as usize);
+
+        let mut overlapped = OVERLAPPED {
+            Anonymous: windows::Win32::System::IO::OVERLAPPED_0 {
+                Anonymous: windows::Win32::System::IO::OVERLAPPED_0_0 {
+                    Offset: offset as u32,
+                    OffsetHigh: (offset >> 32) as u32,
+                },
+            },
+            ..Default::default()
         };
         let mut read = 0u32;
 
-        // A synchronous handle still honours `overlapped.offset`, so this is a
+        // A synchronous handle still honours `overlapped.Offset`, so this is a
         // pread: the file pointer is neither used nor modified.
-        let ok = unsafe {
-            ReadFile(
-                handle,
-                buf.as_mut_ptr().cast(),
-                len,
-                &mut read,
-                &mut overlapped,
-            )
-        };
+        //
+        // SAFETY: `buf` is valid for its whole length and `overlapped` is a
+        // live, correctly initialised stack value for the duration of the call.
+        let result = unsafe { ReadFile(handle, Some(buf), Some(&mut read), Some(&mut overlapped)) };
 
-        if ok == 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(ERROR_HANDLE_EOF) {
-                return Ok(0);
+        match result {
+            Ok(()) => Ok(read as usize),
+            Err(err) => {
+                let err = to_io(err);
+                if err.raw_os_error() == Some(ERROR_HANDLE_EOF.0 as i32) {
+                    Ok(0)
+                } else {
+                    Err(err)
+                }
             }
-            return Err(err);
         }
-
-        Ok(read as usize)
     }
 
     /// `FSCTL_GET_NTFS_VOLUME_DATA`, returning the raw buffer.
-    pub fn ntfs_volume_data(handle: isize) -> io::Result<[u8; NTFS_VOLUME_DATA_LEN]> {
+    pub fn ntfs_volume_data(handle: HANDLE) -> io::Result<[u8; NTFS_VOLUME_DATA_LEN]> {
         let mut out = [0u8; NTFS_VOLUME_DATA_LEN];
         let mut returned = 0u32;
 
-        let ok = unsafe {
+        // SAFETY: `out` is a live buffer of exactly the advertised length and
+        // the ioctl writes at most that many bytes into it.
+        unsafe {
             DeviceIoControl(
                 handle,
                 FSCTL_GET_NTFS_VOLUME_DATA,
-                std::ptr::null(),
+                None,
                 0,
-                out.as_mut_ptr().cast(),
+                Some(out.as_mut_ptr().cast()),
                 out.len() as u32,
-                &mut returned,
-                std::ptr::null_mut(),
+                Some(&mut returned),
+                None,
             )
-        };
-
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
         }
+        .map_err(to_io)?;
+
         Ok(out)
     }
 }
@@ -597,7 +564,7 @@ fn parse_record(record: &[u8], record_number: u64) -> Option<FileEntry> {
 // ---------------------------------------------------------------------------
 
 /// Owns the volume handle so that every early return closes it exactly once.
-struct DeviceHandle(isize);
+struct DeviceHandle(HANDLE);
 
 impl Drop for DeviceHandle {
     fn drop(&mut self) {
@@ -644,7 +611,7 @@ impl Volume {
         let handle = DeviceHandle(sys::open_read(&wide).map_err(|err| {
             // Only blame the elevation when access was actually denied; a bad
             // drive letter fails with "file not found" and the hint would lie.
-            let denied = err.raw_os_error() == Some(ERROR_ACCESS_DENIED);
+            let denied = err.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32);
             let root = anyhow::Error::new(err);
             if denied {
                 root.context(format!(
