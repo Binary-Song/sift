@@ -43,15 +43,19 @@ pub(crate) const RANDOM_BUFFER: usize = 16 * 1024;
 // Extents
 // ---------------------------------------------------------------------------
 
-/// Convert decoded runs into extents carrying a virtual offset.
+/// Convert the decoded runs of **one** attribute record into extents.
 ///
 /// The crate reports an absolute LCN and a length per run but no VCN, and it
 /// keeps sparse holes as runs with `RunType::Sparse`. VCN has to be accumulated
 /// across *all* runs, holes included, or every extent after a hole lands at the
 /// wrong offset inside the file.
-fn runs_from_data_runs(data_runs: &[DataRun]) -> Vec<Run> {
+///
+/// `start_vcn` is where this attribute's stream begins. It is zero for the first
+/// `$DATA` of a stream and non-zero for a continuation record, which is exactly
+/// what NTFS puts in the attribute's `vnc_first` field.
+fn runs_with_base(data_runs: &[DataRun], start_vcn: u64) -> Vec<Run> {
     let mut runs = Vec::with_capacity(data_runs.len());
-    let mut vcn = 0u64;
+    let mut vcn = start_vcn;
 
     for data_run in data_runs {
         if data_run.run_type == RunType::Standard {
@@ -69,20 +73,54 @@ fn runs_from_data_runs(data_runs: &[DataRun]) -> Vec<Run> {
     runs
 }
 
+/// Order the segments of a split stream by where they start, then concatenate.
+///
+/// Splitting happens when the runlist is too long for one attribute record, and
+/// the segments are not guaranteed to appear in stream order inside the record,
+/// so sorting by `vnc_first` is what puts them back together.
+fn merge_segments(mut segments: Vec<(u64, Vec<Run>)>) -> Vec<Run> {
+    segments.sort_unstable_by_key(|(start_vcn, _)| *start_vcn);
+
+    let mut runs = Vec::new();
+    for (_, segment) in segments {
+        runs.extend(segment);
+    }
+    runs
+}
+
 /// Extents of a record's unnamed data stream.
+///
+/// A stream whose runlist is too long for one attribute record is split into
+/// several `$DATA` attributes, each marked with the VCN it starts at. Every one
+/// of them has to be collected: taking only the first would silently truncate the
+/// extent list, and reads past the end of it would return zeros instead of the
+/// file's real bytes.
 ///
 /// Used to locate `$MFT`'s own extents from record 0, and as the fallback when a
 /// record's stream is not resident.
 pub(crate) fn runs_from(entry: &MftEntry) -> Vec<Run> {
+    let mut segments = Vec::new();
+
     for attribute in entry.iter_attributes().flatten() {
-        if attribute.header.type_code == MftAttributeType::DATA
-            && attribute.header.name.is_empty()
-            && let MftAttributeContent::DataRun(non_resident) = &attribute.data
+        // Unnamed `$DATA` only: alternate data streams have their own extents.
+        if attribute.header.type_code != MftAttributeType::DATA || !attribute.header.name.is_empty()
         {
-            return runs_from_data_runs(&non_resident.data_runs);
+            continue;
+        }
+
+        if let (
+            MftAttributeContent::DataRun(non_resident),
+            ResidentialHeader::NonResident(header),
+        ) = (&attribute.data, &attribute.header.residential_header)
+        {
+            segments.push((
+                header.vnc_first,
+                runs_with_base(&non_resident.data_runs, header.vnc_first),
+            ));
         }
     }
-    Vec::new()
+
+    merge_segments(segments)
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +252,9 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
     let mut is_compressed = false;
     let mut is_encrypted = false;
     let mut is_sparse = false;
-    let mut runs = Vec::new();
+    // A split stream arrives as several `$DATA` attributes; keep every segment
+    // with the VCN it starts at and merge them after the walk.
+    let mut segments: Vec<(u64, Vec<Run>)> = Vec::new();
     let mut resident_data = None;
     let mut has_attribute_list = false;
     let mut created = Timestamp::UNIX_EPOCH;
@@ -237,6 +277,8 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
             _ if attribute.header.type_code == MftAttributeType::DATA
                 && attribute.header.name.is_empty() =>
             {
+                // Every segment repeats the stream's full size, so taking the
+                // last value is the same as taking the first.
                 size = attribute.header.value_size();
                 let flags = attribute.header.data_flags;
                 is_compressed |= flags.contains(mft::attribute::AttributeDataFlags::IS_COMPRESSED);
@@ -251,10 +293,13 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
                         resident_data = Some(value.to_vec());
                     }
                     MftAttributeContent::DataRun(non_resident) => {
-                        runs = runs_from_data_runs(&non_resident.data_runs);
                         if let ResidentialHeader::NonResident(nr) =
                             &attribute.header.residential_header
                         {
+                            segments.push((
+                                nr.vnc_first,
+                                runs_with_base(&non_resident.data_runs, nr.vnc_first),
+                            ));
                             allocated_size = nr.allocated_length;
                             initialized_size = nr.valid_data_length;
                         }
@@ -265,6 +310,8 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
             _ => {}
         }
     }
+
+    let runs = merge_segments(segments);
 
     Some(FileRecord {
         record_number: entry.header.record_number,
@@ -484,6 +531,12 @@ mod tests {
 
     /// A non-resident `$DATA` with one run: `clusters` clusters at `lcn`.
     fn non_resident_data(lcn: u64, clusters: u64, real_size: u64) -> Vec<u8> {
+        non_resident_segment(0, lcn, clusters, real_size)
+    }
+
+    /// One segment of a possibly split stream: starts at `start_vcn` and holds
+    /// `clusters` clusters at `lcn`.
+    fn non_resident_segment(start_vcn: u64, lcn: u64, clusters: u64, real_size: u64) -> Vec<u8> {
         let mut runlist = vec![0x21u8];
         runlist.push(clusters as u8);
         runlist.extend_from_slice(&(lcn as u16).to_le_bytes());
@@ -494,8 +547,8 @@ mod tests {
         attr[0..4].copy_from_slice(&0x80u32.to_le_bytes());
         attr[4..8].copy_from_slice(&(len as u32).to_le_bytes());
         attr[8] = 1; // non-resident
-        attr[0x10..0x18].copy_from_slice(&0u64.to_le_bytes()); // start vcn
-        attr[0x18..0x20].copy_from_slice(&(clusters - 1).to_le_bytes()); // last vcn
+        attr[0x10..0x18].copy_from_slice(&start_vcn.to_le_bytes()); // first vcn
+        attr[0x18..0x20].copy_from_slice(&(start_vcn + clusters - 1).to_le_bytes()); // last vcn
         attr[0x20..0x22].copy_from_slice(&0x40u16.to_le_bytes()); // runlist offset
         attr[0x28..0x30].copy_from_slice(&(clusters * 4096).to_le_bytes()); // allocated
         attr[0x30..0x38].copy_from_slice(&real_size.to_le_bytes());
@@ -613,7 +666,7 @@ mod tests {
         ];
 
         assert_eq!(
-            runs_from_data_runs(&data_runs),
+            runs_with_base(&data_runs, 0),
             vec![
                 Run {
                     vcn: 0,
@@ -626,6 +679,99 @@ mod tests {
                     clusters: 16
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn continuation_segment_starts_at_its_vcn() {
+        let data_runs = vec![DataRun {
+            lcn_offset: 500,
+            lcn_length: 50,
+            run_type: RunType::Standard,
+        }];
+
+        assert_eq!(
+            runs_with_base(&data_runs, 100),
+            vec![Run {
+                vcn: 100,
+                lcn: 500,
+                clusters: 50
+            }]
+        );
+    }
+
+    #[test]
+    fn split_stream_segments_are_merged_in_vcn_order() {
+        // The continuation is written *before* the first segment, so the order
+        // has to come from vnc_first rather than from attribute order.
+        let buf = record(
+            &[
+                file_name(5, "split.bin", 1),
+                non_resident_segment(100, 500, 50, 150 * 4096),
+                non_resident_segment(0, 900, 100, 150 * 4096),
+            ],
+            0x0001,
+            0,
+        );
+        let entry = parse(buf);
+
+        let expected = vec![
+            Run {
+                vcn: 0,
+                lcn: 900,
+                clusters: 100,
+            },
+            Run {
+                vcn: 100,
+                lcn: 500,
+                clusters: 50,
+            },
+        ];
+
+        assert_eq!(file_record(&entry).expect("row").runs, expected);
+        assert_eq!(runs_from(&entry), expected);
+    }
+
+    #[test]
+    fn split_stream_keeps_every_segment() {
+        // Three segments out of order: dropping any of them would truncate reads.
+        let buf = record(
+            &[
+                file_name(5, "three.bin", 1),
+                non_resident_segment(200, 30, 10, 310 * 4096),
+                non_resident_segment(0, 10, 100, 310 * 4096),
+                non_resident_segment(100, 20, 100, 310 * 4096),
+            ],
+            0x0001,
+            0,
+        );
+
+        let runs = file_record(&parse(buf)).expect("row").runs;
+        assert_eq!(
+            runs,
+            vec![
+                Run {
+                    vcn: 0,
+                    lcn: 10,
+                    clusters: 100
+                },
+                Run {
+                    vcn: 100,
+                    lcn: 20,
+                    clusters: 100
+                },
+                Run {
+                    vcn: 200,
+                    lcn: 30,
+                    clusters: 10
+                },
+            ]
+        );
+        // Contiguous, so a read of the whole stream touches every cluster.
+        assert_eq!(runs.first().unwrap().vcn, 0);
+        assert_eq!(
+            runs.last().unwrap().vcn + runs.last().unwrap().clusters,
+            210
         );
     }
 }
