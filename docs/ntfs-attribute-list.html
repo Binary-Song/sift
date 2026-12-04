@@ -242,27 +242,21 @@
   <path d="M 1360 520 H 1400 V 824 H 1345" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arrow-blue)"/>
   <path d="M 1360 604 H 1410 V 874 H 1345" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arrow-blue)"/>
 
-  <!-- ================= zone D : non-resident $ATTRIBUTE_LIST ================= -->
+  <!-- ================= zone D : pointer to the dedicated page ================= -->
   <rect x="36" y="744" width="440" height="292" rx="10" fill="#fff7ed" stroke="#fdba74"/>
   <text class="t-zone" x="56" y="768">变体：$ATTRIBUTE_LIST 自己也非常驻</text>
 
-  <rect x="56" y="784" width="400" height="56" rx="7" fill="#fef3c7" stroke="#d97706"/>
-  <text class="t-mono" x="70" y="806">$ATTRIBUTE_LIST  ← 非驻留</text>
-  <text class="t-mono-s" x="70" y="824">它的内容不在记录里，runlist 指向 ↓</text>
-  <text class="t-tag"  x="446" y="806" text-anchor="end">属性</text>
+  <text class="t-caption" x="56" y="800">目录页本身也是「内容」：它太大时同样会被搬出记录，</text>
+  <text class="t-caption" x="56" y="820">落到卷上的普通数据簇里。</text>
 
-  <path d="M 256 840 V 860" stroke="#dc2626" stroke-width="1.6" fill="none" marker-end="url(#arrow-red)"/>
+  <text class="t-caption" x="56" y="856">那些簇不在 $MFT 这条流里。只拿到 MFT 流的解析器</text>
+  <text class="t-caption" x="56" y="876">读不到目录页，只能退回「扫全表找扩展记录」。</text>
 
-  <rect x="56" y="862" width="400" height="72" rx="7" fill="#ffffff" stroke="#dc2626" stroke-dasharray="5 3"/>
-  <text class="t-mono" x="70" y="884">磁盘簇 LCN 5000..　（在 MFT 之外）</text>
-  <text class="t-mono-s" x="70" y="902">{0x30, "", 0, #100, 1}</text>
-  <text class="t-mono-s" x="70" y="920">{0x80, "", 100, #88, 1}</text>
-  <text class="t-tag"  x="446" y="884" text-anchor="end">数据簇</text>
+  <line x1="56" y1="900" x2="456" y2="900" stroke="#fdba74"/>
 
-  <text class="t-caption" x="56" y="958">只持有「$MFT 这条流」的解析器读不到这些簇。</text>
-  <text class="t-caption" x="56" y="978">退路：扫整张 MFT，挑出 base_reference == 42 的记录</text>
-  <text class="t-caption" x="56" y="998">（实测这一步 7.4 秒，就是为了两种溢出）</text>
-
+  <text class="t-small" x="56" y="926">这一层单独画了一张图，见：</text>
+  <text class="t-mono-s" x="56" y="950">docs/ntfs-attribute-list-nonresident.html</text>
+  <text class="t-small" x="56" y="982">扫码全表那一步实测 7.4 秒。</text>
   <!-- ================= footer ================= -->
   <line x1="36" y1="1044" x2="1564" y2="1044" stroke="#e2e8f0"/>
 
