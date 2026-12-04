@@ -1,20 +1,39 @@
-//! `sift-sdk` — core SDK for Sift.
+//! Core SDK for Sift: fast disk indexing built on direct NTFS access.
 //!
-//! This crate is currently a placeholder scaffold so the workspace compiles and
-//! publishes cleanly; the public API will be added as functionality lands.
-//!
-//! Lints (`unsafe_code = "forbid"`, `missing_docs = "warn"`) are inherited from
-//! the workspace via `[lints] workspace = true`.
+//! The entry point today is [`mft`], a read-only MFT walker that enumerates
+//! every file on a volume and can pull file payloads straight from their
+//! runlist, without going through the Win32 path-based API.
 
-/// Crate version, sourced from `Cargo.toml`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod mft;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+use std::path::PathBuf;
 
-    #[test]
-    fn version_matches_manifest() {
-        assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-    }
+/// The global configuration object.
+pub struct Config {
+    /// The path to the index file.
+    pub index_file: PathBuf,
+
+    /// The path to the log file.
+    pub log_file: PathBuf,
+
+    /// The maximum size of the index file.
+    pub index_max_size: u64,
+
+    /// Files bigger than this size will be excluded from the index.
+    pub element_max_size: u64,
 }
+
+/// A request sent to the SDK.
+pub enum Request {
+    /// Walk the MFT of a volume.
+    ScanMft(RequestScanMFT),
+}
+
+/// Parameters for [`Request::ScanMft`].
+pub struct RequestScanMFT {
+    /// Volume to scan, e.g. `"C:"`.
+    pub drive: String,
+}
+
+/// A response produced by the SDK.
+pub enum Response {}

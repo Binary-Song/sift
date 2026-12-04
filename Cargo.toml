@@ -16,7 +16,9 @@ sift-sdk = { path = "crates/sift-sdk" }
 
 # Shared lints: every member opts in with `[lints] workspace = true`.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `deny` rather than `forbid` so the raw-Win32 module can scope an `allow`;
+# everything outside that module stays unsafe-free.
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]
