@@ -740,6 +740,22 @@ impl Volume {
     }
 
     /// Read a byte range of the MFT, crossing run boundaries as needed.
+    ///
+    /// `offset` is relative to the start of the MFT (record 0), not to the
+    /// volume. Exposed so that other parsers and tools can consume the raw
+    /// records without re-implementing the runlist walk; [`Volume::scan`] uses
+    /// it internally.
+    pub fn read_mft_bytes(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        ensure!(
+            offset.saturating_add(buf.len() as u64) <= self.mft_valid_len,
+            "MFT read of {} bytes at offset {offset} is past the end of the MFT \
+             ({} bytes)",
+            buf.len(),
+            self.mft_valid_len
+        );
+        self.read_mft_range(offset, buf)
+    }
+
     fn read_mft_range(&self, mut mft_off: u64, mut buf: &mut [u8]) -> Result<()> {
         let bpc = u64::from(self.bytes_per_cluster);
 
