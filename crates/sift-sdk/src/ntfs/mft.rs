@@ -73,49 +73,19 @@ fn runs_with_base(data_runs: &[DataRun], start_vcn: u64) -> Vec<Run> {
     runs
 }
 
-/// Order the segments of a split stream by where they start, then concatenate.
-///
-/// Splitting happens when the runlist is too long for one attribute record, and
-/// the segments are not guaranteed to appear in stream order inside the record,
-/// so sorting by `vnc_first` is what puts them back together.
-fn merge_segments(mut segments: Vec<(u64, Vec<Run>)>) -> Vec<Run> {
-    segments.sort_unstable_by_key(|(start_vcn, _)| *start_vcn);
-
-    let mut runs = Vec::new();
-    for (_, segment) in segments {
-        runs.extend(segment);
-    }
-    runs
-}
-
-/// Extents of a record's unnamed data stream.
-///
-/// A stream whose runlist is too long for one attribute record is split into
-/// several `$DATA` attributes, each marked with the VCN it starts at. Every one
-/// of them has to be collected: taking only the first would silently truncate the
-/// extent list, and reads past the end of it would return zeros instead of the
-/// file's real bytes.
-///
-/// Used to locate `$MFT`'s own extents from record 0, and as the fallback when a
-/// record's stream is not resident.
+/// Extents of a record's unnamed data stream, ordered by VCN.
 pub(crate) fn runs_from(entry: &MftEntry) -> Vec<Run> {
-    let mut segments = Vec::new();
+    let mut runs = Vec::new();
 
     for attribute in entry.iter_attributes().flatten() {
-        // Unnamed `$DATA` only. `header.name` is the *stream* name, not the
-        // file's: NTFS lets one record carry several independent streams
-        // (`report.pdf` alongside `report.pdf:Zone.Identifier`). Each stream has
-        // its own runlist and its own VCN numbering starting at 0, so folding a
-        // named one in would produce two extents both claiming VCN 0 and the
-        // merge would be silently wrong — wrong bytes, no error. Alternate data
-        // streams are therefore dropped rather than merged; their content is not
-        // reachable through this API.
-        //
-        // A *split* main stream still passes this filter: its segments are all
-        // unnamed, which is why the loop collects them instead of returning the
-        // first.
-        if attribute.header.type_code != MftAttributeType::DATA || !attribute.header.name.is_empty()
-        {
+        if attribute.header.type_code != MftAttributeType::DATA {
+            continue;
+        }
+
+        // Throw away alternate streams.
+        // In NTFS, a file can have multiple `$DATA` attributes, one for the unnamed stream and one for each alternate data stream. The unnamed stream is the main content of the file, while alternate streams are additional named streams that can be attached to the file.
+        // For example, a file could have an alternate stream named "Zone.Identifier" that contains metadata about the file's origin.
+        if !attribute.header.name.is_empty() {
             continue;
         }
 
@@ -124,14 +94,15 @@ pub(crate) fn runs_from(entry: &MftEntry) -> Vec<Run> {
             ResidentialHeader::NonResident(header),
         ) = (&attribute.data, &attribute.header.residential_header)
         {
-            segments.push((
-                header.vnc_first,
-                runs_with_base(&non_resident.data_runs, header.vnc_first),
-            ));
+            runs.extend(runs_with_base(&non_resident.data_runs, header.vnc_first));
         }
     }
 
-    merge_segments(segments)
+    // A split stream arrives as several `$DATA` attributes and attribute order is
+    // not stream order. Every `Run` already carries its absolute VCN, so sorting
+    // the flat list is enough; no need to keep the segments apart.
+    runs.sort_unstable_by_key(|run| run.vcn);
+    runs
 }
 
 // ---------------------------------------------------------------------------
@@ -263,9 +234,9 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
     let mut is_compressed = false;
     let mut is_encrypted = false;
     let mut is_sparse = false;
-    // A split stream arrives as several `$DATA` attributes; keep every segment
-    // with the VCN it starts at and merge them after the walk.
-    let mut segments: Vec<(u64, Vec<Run>)> = Vec::new();
+    // A split stream arrives as several `$DATA` attributes; each extent carries
+    // its own absolute VCN, so they can all go into one list and be sorted once.
+    let mut runs: Vec<Run> = Vec::new();
     let mut resident_data = None;
     let mut has_attribute_list = false;
     let mut created = Timestamp::UNIX_EPOCH;
@@ -308,10 +279,7 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
                         if let ResidentialHeader::NonResident(nr) =
                             &attribute.header.residential_header
                         {
-                            segments.push((
-                                nr.vnc_first,
-                                runs_with_base(&non_resident.data_runs, nr.vnc_first),
-                            ));
+                            runs.extend(runs_with_base(&non_resident.data_runs, nr.vnc_first));
                             allocated_size = nr.allocated_length;
                             initialized_size = nr.valid_data_length;
                         }
@@ -323,7 +291,7 @@ pub fn file_record(entry: &MftEntry) -> Option<FileRecord> {
         }
     }
 
-    let runs = merge_segments(segments);
+    runs.sort_unstable_by_key(|run| run.vcn);
 
     Some(FileRecord {
         record_number: entry.header.record_number,
