@@ -1,4 +1,4 @@
-//! Demo driver for [`sift_sdk::mft`].
+//! Demo driver for [`sift_sdk::ntfs`].
 //!
 //! Walks the whole MFT of a volume, prints what it found, then reads the
 //! payload of a few files directly from their runlist.
@@ -21,7 +21,7 @@ fn main() {
 
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
-    use sift_sdk::mft::{DemoOptions, MAX_READ_BYTES};
+    use sift_sdk::ntfs::{DemoOptions, MAX_READ_BYTES};
 
     let mut args = std::env::args().skip(1);
 
@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
 
     // Returning the error lets Rust print the whole anyhow chain for us.
-    let report = sift_sdk::mft::run_demo(&opts)?;
+    let report = sift_sdk::ntfs::run_demo(&opts)?;
 
     let elapsed = started.elapsed();
 

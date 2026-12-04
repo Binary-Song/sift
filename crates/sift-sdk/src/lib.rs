@@ -1,10 +1,10 @@
 //! Core SDK for Sift: fast disk indexing built on direct NTFS access.
 //!
-//! The entry point today is [`mft`], a read-only MFT walker that enumerates
+//! The entry point today is [`ntfs`], a read-only NTFS layer that enumerates
 //! every file on a volume and can pull file payloads straight from their
-//! runlist, without going through the Win32 path-based API.
+//! clusters, without going through the Win32 path-based API.
 
-pub mod mft;
+pub mod ntfs;
 
 use std::path::PathBuf;
 
