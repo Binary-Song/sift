@@ -1,14 +1,23 @@
 [workspace]
 resolver = "3"
-members = ["crates/sift-sdk"]
+# Glob so new crates under crates/ are picked up without editing this file.
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/example/sift"
+repository = "https://github.com/Binary-Song/sift"
 authors = ["Sift Contributors"]
 
 [workspace.dependencies]
 sift-sdk = { path = "crates/sift-sdk" }
+
+# Shared lints: every member opts in with `[lints] workspace = true`.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
