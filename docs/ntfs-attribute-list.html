@@ -2,22 +2,13 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>NTFS $ATTRIBUTE_LIST：一条记录如何指向别的记录</title>
+<title>NTFS $ATTRIBUTE_LIST：记录、属性、目录条目、数据簇</title>
 <style>
   :root {
     --ink: #1e293b;
     --muted: #64748b;
     --line: #cbd5e1;
     --paper: #ffffff;
-    --zone: #f8fafc;
-    --name: #16a34a;
-    --name-bg: #dcfce7;
-    --data: #2563eb;
-    --data-bg: #dbeafe;
-    --list: #d97706;
-    --list-bg: #fef3c7;
-    --grey-bg: #f1f5f9;
-    --chip: #e2e8f0;
   }
   html, body {
     margin: 0;
@@ -36,21 +27,24 @@
     box-shadow: 0 8px 28px rgba(15, 23, 42, .08);
   }
   svg { display: block; width: 100%; height: auto; }
-  .t-title   { font-size: 21px; font-weight: 700; fill: var(--ink); }
-  .t-sub     { font-size: 13px; fill: var(--muted); }
-  .t-zone    { font-size: 12px; font-weight: 700; fill: var(--muted); letter-spacing: .04em; }
-  .t-box     { font-size: 13px; font-weight: 600; fill: var(--ink); }
-  .t-small   { font-size: 11.5px; fill: var(--muted); }
-  .t-mono    { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; fill: var(--ink); }
-  .t-mono-s  { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; fill: var(--muted); }
-  .t-desc    { font-size: 12.5px; fill: var(--ink); }
-  .t-legend  { font-size: 12px; fill: var(--ink); }
-  .t-caption { font-size: 12px; fill: var(--muted); }
+  .t-title   { font-size: 21px; font-weight: 700; fill: #1e293b; }
+  .t-sub     { font-size: 13px; fill: #64748b; }
+  .t-zone    { font-size: 12px; font-weight: 700; fill: #64748b; letter-spacing: .04em; }
+  .t-box     { font-size: 13px; font-weight: 600; fill: #1e293b; }
+  .t-small   { font-size: 11.5px; fill: #64748b; }
+  .t-mono    { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; fill: #1e293b; }
+  .t-mono-s  { font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; fill: #64748b; }
+  .t-desc    { font-size: 12.5px; fill: #1e293b; }
+  .t-legend  { font-size: 12px; fill: #1e293b; }
+  .t-caption { font-size: 12px; fill: #64748b; }
+  /* the kind-of-thing labels: every box says what it is */
+  .t-tag     { font-size: 10.5px; font-weight: 700; fill: #7b8794; letter-spacing: .08em; }
 </style>
 </head>
 <body>
 <div class="sheet">
-<svg viewBox="0 0 1600 1080" role="img" aria-label="NTFS 属性列表指向关系图">
+<svg viewBox="0 0 1600 1130" role="img"
+     aria-label="NTFS 结构图：MFT 记录、属性、属性列表条目、数据簇">
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -67,13 +61,11 @@
     </marker>
   </defs>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- title + legend                                                    -->
-  <!-- ---------------------------------------------------------------- -->
+  <!-- ================= title + legend ================= -->
   <text class="t-title" x="36" y="42">一条 MFT 记录装不下时，属性被搬到别的记录，base 里留一张目录页</text>
   <text class="t-sub"   x="36" y="66">记录固定 1024 字节。溢出有两个原因：runlist 太长（数据碎片化），或者 $FILE_NAME 太多（硬链接太多）。</text>
 
-  <g transform="translate(1010, 30)">
+  <g transform="translate(1006, 30)">
     <rect x="0" y="6" width="14" height="14" rx="3" fill="#dcfce7" stroke="#16a34a"/>
     <text class="t-legend" x="22" y="18">$FILE_NAME · 顺序无关</text>
     <rect x="0" y="30" width="14" height="14" rx="3" fill="#dbeafe" stroke="#2563eb"/>
@@ -82,56 +74,51 @@
     <text class="t-legend" x="22" y="66">$ATTRIBUTE_LIST · 目录页</text>
   </g>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- zone A : the base record                                          -->
-  <!-- ---------------------------------------------------------------- -->
+  <!-- ================= zone A : the base record ================= -->
   <rect x="36" y="104" width="440" height="616" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text class="t-zone"  x="56" y="128">MFT 记录 #42 · BASE RECORD</text>
-  <text class="t-small" x="56" y="146">属性靠「偏移 + 长度」串起来，不是指针</text>
+  <text class="t-zone"  x="56" y="128">MFT 记录 #42　·　BASE RECORD（entry）</text>
+  <text class="t-small" x="56" y="146">框内每一格是一条 attribute；格子靠「偏移 + 长度」串起来</text>
 
-  <!-- header -->
   <rect x="56" y="166" width="400" height="62" rx="7" fill="#f1f5f9" stroke="#94a3b8"/>
-  <text class="t-box" x="70" y="188">header</text>
+  <text class="t-box" x="70" y="188">记录头 header</text>
   <text class="t-mono" x="70" y="206">base_reference = 0        （我是 base）</text>
   <text class="t-mono" x="70" y="222">first_attr_offset = 0x38</text>
+  <text class="t-tag" x="446" y="188" text-anchor="end">不是属性 · 记录头</text>
 
-  <!-- $STANDARD_INFORMATION -->
   <rect x="56" y="248" width="400" height="44" rx="7" fill="#f1f5f9" stroke="#94a3b8"/>
   <text class="t-mono" x="70" y="266">$STANDARD_INFORMATION   type 0x10</text>
   <text class="t-mono-s" x="70" y="283">length = 0x48</text>
+  <text class="t-tag" x="446" y="266" text-anchor="end">属性</text>
 
-  <!-- $FILE_NAME -->
   <rect x="56" y="312" width="400" height="56" rx="7" fill="#dcfce7" stroke="#16a34a"/>
-  <text class="t-mono"  x="70" y="332">$FILE_NAME   type 0x30</text>
-  <text class="t-desc"  x="70" y="352">"report.pdf"</text>
+  <text class="t-mono" x="70" y="332">$FILE_NAME   type 0x30</text>
+  <text class="t-desc" x="70" y="352">"report.pdf"</text>
+  <text class="t-tag"  x="446" y="332" text-anchor="end">属性</text>
 
-  <!-- $ATTRIBUTE_LIST -->
   <rect x="56" y="388" width="400" height="64" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
-  <text class="t-mono"  x="70" y="410">$ATTRIBUTE_LIST   type 0x20</text>
-  <text class="t-desc"  x="70" y="430">目录页：谁在哪儿  →  见右侧</text>
+  <text class="t-mono" x="70" y="410">$ATTRIBUTE_LIST   type 0x20</text>
+  <text class="t-desc" x="70" y="430">目录页：谁在哪儿  →  见右侧</text>
+  <text class="t-tag"  x="446" y="410" text-anchor="end">属性</text>
 
-  <!-- $DATA -->
   <rect x="56" y="472" width="400" height="64" rx="7" fill="#dbeafe" stroke="#2563eb"/>
   <text class="t-mono" x="70" y="494">$DATA   type 0x80   name = ""</text>
   <text class="t-mono" x="70" y="514">lowest_vcn = 0   ·   runlist → LCN 900..</text>
+  <text class="t-tag"  x="446" y="494" text-anchor="end">属性</text>
 
-  <!-- END -->
   <rect x="56" y="556" width="400" height="34" rx="7" fill="#ffffff" stroke="#94a3b8" stroke-dasharray="4 3"/>
   <text class="t-mono" x="70" y="578">0xFFFFFFFF   结束标记</text>
+  <text class="t-tag"  x="446" y="578" text-anchor="end">不是属性</text>
 
-  <!-- chain arrows -->
   <path d="M 90 228 V 246" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
   <path d="M 90 292 V 310" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
   <path d="M 90 368 V 386" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
   <path d="M 90 452 V 470" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
   <path d="M 90 536 V 554" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 
-  <text class="t-small" x="36" y="700">记录号 = 数组下标；名字和数据段的「位置」都写在属性里，不在记录里有指针</text>
+  <text class="t-small" x="36" y="700">记录号 = 数组下标；名字和数据段的「位置」都写在属性里，记录之间没有指针</text>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- fan-out from $ATTRIBUTE_LIST to the entry rows                    -->
-  <!-- ---------------------------------------------------------------- -->
-  <text class="t-zone" x="560" y="128">$ATTRIBUTE_LIST 的条目　(每条 = type + lowest_vcn + 目标记录 + 属性 id)</text>
+  <!-- ================= zone B : attribute-list entries ================= -->
+  <text class="t-zone" x="560" y="128">$ATTRIBUTE_LIST 的内容 ＝ 一串 ATTR LIST ENTRY（属性列表条目，每条 26 字节 + 名字）</text>
 
   <path d="M 456 420 H 496 V 184 H 556"  stroke="#d97706" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
   <path d="M 456 420 H 500 V 268 H 556"  stroke="#d97706" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
@@ -140,10 +127,7 @@
   <path d="M 456 420 H 512 V 520 H 556"  stroke="#d97706" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
   <path d="M 456 420 H 516 V 604 H 556"  stroke="#d97706" stroke-width="1.6" fill="none" marker-end="url(#arrow)"/>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- entry rows                                                        -->
-  <!-- ---------------------------------------------------------------- -->
-  <!-- row 0 : $FILE_NAME in base -->
+  <!-- row 0 -->
   <g>
     <rect x="560" y="148" width="800" height="72" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
     <rect x="560" y="148" width="6"  height="72" rx="3" fill="#16a34a"/>
@@ -151,13 +135,14 @@
     <text class="t-mono" x="596" y="184">0x30</text>
     <text class="t-mono-s" x="682" y="184">lowest_vcn = 0</text>
     <text class="t-desc" x="790" y="184">→</text>
-    <rect x="816" y="162" width="92" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
-    <text class="t-mono" x="838" y="182">#42</text>
-    <text class="t-desc" x="928" y="184">$FILE_NAME "report.pdf"　·　仍在 base 里</text>
-    <text class="t-small" x="580" y="208">名字</text>
+    <rect x="812" y="162" width="112" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+    <text class="t-desc" x="828" y="182">记录 #42</text>
+    <text class="t-desc" x="940" y="184">$FILE_NAME "report.pdf"　·　base 内</text>
+    <text class="t-tag" x="1352" y="184" text-anchor="end">属性列表条目</text>
+    <text class="t-small" x="580" y="208">指向 $FILE_NAME（名字）</text>
   </g>
 
-  <!-- row 1 : $FILE_NAME extension -->
+  <!-- row 1 -->
   <g>
     <rect x="560" y="232" width="800" height="72" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
     <rect x="560" y="232" width="6"  height="72" rx="3" fill="#16a34a"/>
@@ -165,13 +150,14 @@
     <text class="t-mono" x="596" y="268">0x30</text>
     <text class="t-mono-s" x="682" y="268">lowest_vcn = 0</text>
     <text class="t-desc" x="790" y="268">→</text>
-    <rect x="816" y="246" width="92" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
-    <text class="t-mono" x="834" y="266">#100</text>
-    <text class="t-desc" x="928" y="268">$FILE_NAME "alias-a.txt"　·　硬链接溢出</text>
-    <text class="t-small" x="580" y="292">名字</text>
+    <rect x="812" y="246" width="112" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+    <text class="t-desc" x="828" y="266">记录 #100</text>
+    <text class="t-desc" x="940" y="268">$FILE_NAME "alias-a.txt"　·　硬链接溢出</text>
+    <text class="t-tag" x="1352" y="268" text-anchor="end">属性列表条目</text>
+    <text class="t-small" x="580" y="292">指向 $FILE_NAME（名字）</text>
   </g>
 
-  <!-- row 2 : $FILE_NAME extension -->
+  <!-- row 2 -->
   <g>
     <rect x="560" y="316" width="800" height="72" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
     <rect x="560" y="316" width="6"  height="72" rx="3" fill="#16a34a"/>
@@ -179,13 +165,14 @@
     <text class="t-mono" x="596" y="352">0x30</text>
     <text class="t-mono-s" x="682" y="352">lowest_vcn = 0</text>
     <text class="t-desc" x="790" y="352">→</text>
-    <rect x="816" y="330" width="92" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
-    <text class="t-mono" x="834" y="350">#101</text>
-    <text class="t-desc" x="928" y="352">$FILE_NAME "alias-b.txt"　·　硬链接溢出</text>
-    <text class="t-small" x="580" y="376">名字</text>
+    <rect x="812" y="330" width="112" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+    <text class="t-desc" x="828" y="350">记录 #101</text>
+    <text class="t-desc" x="940" y="352">$FILE_NAME "alias-b.txt"　·　硬链接溢出</text>
+    <text class="t-tag" x="1352" y="352" text-anchor="end">属性列表条目</text>
+    <text class="t-small" x="580" y="376">指向 $FILE_NAME（名字）</text>
   </g>
 
-  <!-- row 3 : $DATA in base -->
+  <!-- row 3 -->
   <g>
     <rect x="560" y="400" width="800" height="72" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
     <rect x="560" y="400" width="6"  height="72" rx="3" fill="#2563eb"/>
@@ -193,13 +180,14 @@
     <text class="t-mono" x="596" y="436">0x80</text>
     <text class="t-mono-s" x="682" y="436">lowest_vcn = 0</text>
     <text class="t-desc" x="790" y="436">→</text>
-    <rect x="816" y="414" width="92" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
-    <text class="t-mono" x="838" y="434">#42</text>
-    <text class="t-desc" x="928" y="436">$DATA　vcn 0..99　·　仍在 base 里</text>
-    <text class="t-small" x="580" y="460">数据段</text>
+    <rect x="812" y="414" width="112" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+    <text class="t-desc" x="828" y="434">记录 #42</text>
+    <text class="t-desc" x="940" y="436">$DATA　vcn 0..99　·　base 内</text>
+    <text class="t-tag" x="1352" y="436" text-anchor="end">属性列表条目</text>
+    <text class="t-small" x="580" y="460">指向 $DATA（数据段）</text>
   </g>
 
-  <!-- row 4 : $DATA extension, vcn 100 -->
+  <!-- row 4 -->
   <g>
     <rect x="560" y="484" width="800" height="72" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
     <rect x="560" y="484" width="6"  height="72" rx="3" fill="#2563eb"/>
@@ -207,13 +195,14 @@
     <text class="t-mono" x="596" y="520">0x80</text>
     <text class="t-mono-s" x="682" y="520">lowest_vcn = 100</text>
     <text class="t-desc" x="790" y="520">→</text>
-    <rect x="816" y="498" width="92" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
-    <text class="t-mono" x="838" y="518">#88</text>
-    <text class="t-desc" x="928" y="520">$DATA　vcn 100..199　·　runlist 溢出</text>
-    <text class="t-small" x="580" y="544">数据段</text>
+    <rect x="812" y="498" width="112" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+    <text class="t-desc" x="828" y="518">记录 #88</text>
+    <text class="t-desc" x="940" y="520">$DATA　vcn 100..199　·　runlist 溢出</text>
+    <text class="t-tag" x="1352" y="520" text-anchor="end">属性列表条目</text>
+    <text class="t-small" x="580" y="544">指向 $DATA（数据段）</text>
   </g>
 
-  <!-- row 5 : $DATA extension, vcn 200 -->
+  <!-- row 5 -->
   <g>
     <rect x="560" y="568" width="800" height="72" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
     <rect x="560" y="568" width="6"  height="72" rx="3" fill="#2563eb"/>
@@ -221,47 +210,46 @@
     <text class="t-mono" x="596" y="604">0x80</text>
     <text class="t-mono-s" x="682" y="604">lowest_vcn = 200</text>
     <text class="t-desc" x="790" y="604">→</text>
-    <rect x="816" y="582" width="92" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
-    <text class="t-mono" x="838" y="602">#89</text>
-    <text class="t-desc" x="928" y="604">$DATA　vcn 200..299　·　runlist 溢出</text>
-    <text class="t-small" x="580" y="628">数据段</text>
+    <rect x="812" y="582" width="112" height="30" rx="5" fill="#e2e8f0" stroke="#94a3b8"/>
+    <text class="t-desc" x="828" y="602">记录 #89</text>
+    <text class="t-desc" x="940" y="604">$DATA　vcn 200..299　·　runlist 溢出</text>
+    <text class="t-tag" x="1352" y="604" text-anchor="end">属性列表条目</text>
+    <text class="t-small" x="580" y="628">指向 $DATA（数据段）</text>
   </g>
 
-  <!-- captions under the rows -->
   <text class="t-caption" x="560" y="664">0x30 条目：名字是无序集合，全部收下即可。</text>
   <text class="t-caption" x="560" y="684">0x80 条目：必须按 lowest_vcn 0 → 100 → 200 排序再拼接，否则读出来是零。</text>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- zone C : disk clusters                                            -->
-  <!-- ---------------------------------------------------------------- -->
+  <!-- ================= zone C : data clusters ================= -->
   <rect x="560" y="716" width="800" height="222" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
   <text class="t-zone" x="580" y="738">磁盘数据簇（$DATA 的 runlist 指向这里）</text>
 
   <rect x="600" y="756" width="740" height="36" rx="6" fill="#dbeafe" stroke="#2563eb"/>
   <text class="t-mono" x="616" y="779">LCN 900..1199　　← vcn 0..99</text>
+  <text class="t-tag"  x="1306" y="779" text-anchor="end">数据簇</text>
 
   <rect x="600" y="806" width="740" height="36" rx="6" fill="#dbeafe" stroke="#2563eb"/>
   <text class="t-mono" x="616" y="829">LCN 4000..4099　 ← vcn 100..199</text>
+  <text class="t-tag"  x="1306" y="829" text-anchor="end">数据簇</text>
 
   <rect x="600" y="856" width="740" height="36" rx="6" fill="#dbeafe" stroke="#2563eb"/>
   <text class="t-mono" x="616" y="879">LCN 1200..1299　 ← vcn 200..299</text>
+  <text class="t-tag"  x="1306" y="879" text-anchor="end">数据簇</text>
 
   <text class="t-caption" x="600" y="914">物理顺序（900 → 4000 → 1200）和文件顺序（0 → 100 → 200）毫无关系，所以一定得看 lowest_vcn。</text>
 
-  <!-- arrows: data rows -> cluster bars (right-hand corridor) -->
   <path d="M 1360 436 H 1390 V 774 H 1345" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arrow-blue)"/>
   <path d="M 1360 520 H 1400 V 824 H 1345" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arrow-blue)"/>
   <path d="M 1360 604 H 1410 V 874 H 1345" stroke="#2563eb" stroke-width="1.6" fill="none" marker-end="url(#arrow-blue)"/>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- zone D : non-resident $ATTRIBUTE_LIST                             -->
-  <!-- ---------------------------------------------------------------- -->
+  <!-- ================= zone D : non-resident $ATTRIBUTE_LIST ================= -->
   <rect x="36" y="744" width="440" height="292" rx="10" fill="#fff7ed" stroke="#fdba74"/>
   <text class="t-zone" x="56" y="768">变体：$ATTRIBUTE_LIST 自己也非常驻</text>
 
   <rect x="56" y="784" width="400" height="56" rx="7" fill="#fef3c7" stroke="#d97706"/>
   <text class="t-mono" x="70" y="806">$ATTRIBUTE_LIST  ← 非驻留</text>
   <text class="t-mono-s" x="70" y="824">它的内容不在记录里，runlist 指向 ↓</text>
+  <text class="t-tag"  x="446" y="806" text-anchor="end">属性</text>
 
   <path d="M 256 840 V 860" stroke="#dc2626" stroke-width="1.6" fill="none" marker-end="url(#arrow-red)"/>
 
@@ -269,16 +257,21 @@
   <text class="t-mono" x="70" y="884">磁盘簇 LCN 5000..　（在 MFT 之外）</text>
   <text class="t-mono-s" x="70" y="902">{0x30, "", 0, #100, 1}</text>
   <text class="t-mono-s" x="70" y="920">{0x80, "", 100, #88, 1}</text>
+  <text class="t-tag"  x="446" y="884" text-anchor="end">数据簇</text>
 
   <text class="t-caption" x="56" y="958">只持有「$MFT 这条流」的解析器读不到这些簇。</text>
   <text class="t-caption" x="56" y="978">退路：扫整张 MFT，挑出 base_reference == 42 的记录</text>
-  <text class="t-caption" x="56" y="998">（实测这一步 7.4 秒，就是为了这两种溢出）</text>
+  <text class="t-caption" x="56" y="998">（实测这一步 7.4 秒，就是为了两种溢出）</text>
 
-  <!-- ---------------------------------------------------------------- -->
-  <!-- footer                                                            -->
-  <!-- ---------------------------------------------------------------- -->
+  <!-- ================= footer ================= -->
   <line x1="36" y1="1044" x2="1564" y2="1044" stroke="#e2e8f0"/>
-  <text class="t-caption" x="36" y="1064">对应代码：file_record() 只走 base 记录（左上那条链）；extensions_of() 才跟随这张目录页，而且目前只补名字，不补 0x80 的数据段。</text>
+
+  <text class="t-caption" x="36" y="1070">
+    四种框：记录 entry（1024 B，左侧大框）⊃ 属性 attribute（格内每一块）　·　属性列表条目 = $ATTRIBUTE_LIST 内容里的一项，指向某个记录　·　数据簇 = 盘上的物理位置
+  </text>
+  <text class="t-caption" x="36" y="1092">
+    对应代码：file_record() 只走 base 记录（左上那条链）；extensions_of() 才跟随目录页，而且目前只补名字，不补 0x80 的数据段。
+  </text>
 
 </svg>
 </div>
