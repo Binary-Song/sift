@@ -27,8 +27,9 @@ pub mod volume;
 use ::mft::entry::{EntryFlags, MftEntry};
 use anyhow::{Context, Result};
 
+pub use self::mft::MAX_READ_BYTES;
 pub use self::mft::{FileRecord, Mft, file_record, has_attribute_list, parent_of};
-pub use self::volume::{MAX_READ_BYTES, Run, Volume};
+pub use self::volume::{Run, Volume};
 
 // ---------------------------------------------------------------------------
 // Demo driver
@@ -169,7 +170,7 @@ fn resolve(parser: &mut Mft<'_>, entry: &MftEntry, drive: &str) -> Option<String
 pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
     let volume =
         Volume::open(&opts.drive).with_context(|| format!("open volume {}", opts.drive))?;
-    let mut parser = volume.open_mft()?;
+    let mut parser = Mft::open(&volume)?;
 
     let mut warnings = Vec::new();
     let mut candidates: Vec<(FileRecord, Option<String>)> = Vec::new();
@@ -189,7 +190,7 @@ pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
     let total = parser.record_count();
     // Second parser with a small buffer for the random-access work, so that
     // extension and parent lookups do not evict the scanner's big buffer.
-    let mut random = volume.open_mft_with(self::mft::RANDOM_BUFFER)?;
+    let mut random = Mft::open_with(&volume, self::mft::RANDOM_BUFFER)?;
 
     for index in 0..total {
         records += 1;
@@ -273,7 +274,7 @@ pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
         }
     }
 
-    let mapped = volume.mft_mapped_bytes();
+    let mapped = parser.mapped_bytes();
     if mapped < volume.mft_valid_len {
         warnings.push(format!(
             "MFT runlist covers {mapped} bytes but the volume reports {}; the MFT \
@@ -293,7 +294,7 @@ pub fn run_demo(opts: &DemoOptions) -> Result<DemoReport> {
 
     let mut samples = Vec::with_capacity(candidates.len());
     for (record, path) in &candidates {
-        match volume.read_file(record, opts.size_limit) {
+        match parser.read_file(record, opts.size_limit) {
             Ok(bytes) => samples.push(Sample {
                 path: path.clone(),
                 size: record.size,

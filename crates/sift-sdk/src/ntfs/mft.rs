@@ -13,7 +13,7 @@
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use mft::MftParser;
 use mft::Timestamp;
 use mft::attribute::data_run::{DataRun, RunType};
@@ -23,6 +23,9 @@ use mft::attribute::{MftAttributeContent, MftAttributeType};
 use mft::entry::{EntryFlags, MftEntry};
 
 use super::volume::{Run, Volume};
+
+/// Upper bound on how many bytes of a single file this demo will read.
+pub const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Capacity of the buffered reader used for a sequential scan.
 ///
@@ -332,28 +335,69 @@ pub fn parent_of(entry: &MftEntry) -> Option<u64> {
 }
 
 // ---------------------------------------------------------------------------
-// Parser over the volume
+// The MFT as a stream
 // ---------------------------------------------------------------------------
 
-/// `Read + Seek` over the MFT, backed by the volume's runlist walk.
+/// `Read + Seek` over the MFT.
 ///
-/// The parser needs to seek, but the MFT is not contiguous on disk, so this
-/// translates a logical MFT offset into the physical read the volume layer does.
+/// The parser needs a file-like stream, but the MFT is not contiguous: its own
+/// extent list has to be decoded from record 0 first, and every logical MFT
+/// offset translated through it. That translation is MFT knowledge, so it lives
+/// here rather than in [`Volume`], which only offers `read_at` on raw offsets.
 struct MftStream<'a> {
     volume: &'a Volume,
+    /// Extents of the MFT itself, ordered by VCN.
+    runs: Vec<Run>,
+    /// Size of the MFT in bytes; reads stop here.
+    valid_len: u64,
     pos: u64,
+}
+
+impl MftStream<'_> {
+    /// Read a byte range of the MFT, crossing extent boundaries as needed.
+    fn read_mft(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        let bpc = u64::from(self.volume.bytes_per_cluster);
+        let mut mft_off = offset;
+        let mut out = buf;
+
+        while !out.is_empty() {
+            let cluster = mft_off / bpc;
+            let within = mft_off % bpc;
+
+            let Some(run) = self
+                .runs
+                .iter()
+                .find(|r| cluster >= r.vcn && cluster < r.vcn + r.clusters)
+            else {
+                bail!(
+                    "MFT byte offset {mft_off} is outside every known extent; \
+                     the MFT runlist is incomplete"
+                );
+            };
+
+            let cluster_in_run = cluster - run.vcn;
+            let volume_off = (run.lcn + cluster_in_run) * bpc + within;
+            let remaining = (run.clusters - cluster_in_run) * bpc - within;
+            let take = out.len().min(remaining as usize);
+
+            self.volume.read_at(volume_off, &mut out[..take])?;
+            out = &mut out[take..];
+            mft_off += take as u64;
+        }
+
+        Ok(())
+    }
 }
 
 impl Read for MftStream<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.volume.mft_valid_len.saturating_sub(self.pos);
+        let remaining = self.valid_len.saturating_sub(self.pos);
         let take = (buf.len() as u64).min(remaining) as usize;
         if take == 0 {
             return Ok(0);
         }
 
-        self.volume
-            .read_mft_bytes(self.pos, &mut buf[..take])
+        self.read_mft(self.pos, &mut buf[..take])
             .map_err(io::Error::other)?;
         self.pos += take as u64;
         Ok(take)
@@ -365,47 +409,93 @@ impl Seek for MftStream<'_> {
         let target = match from {
             SeekFrom::Start(off) => off as i64,
             SeekFrom::Current(delta) => self.pos as i64 + delta,
-            SeekFrom::End(delta) => self.volume.mft_valid_len as i64 + delta,
+            SeekFrom::End(delta) => self.valid_len as i64 + delta,
         };
         self.pos = target.max(0) as u64;
         Ok(self.pos)
     }
 }
 
-impl Volume {
-    /// Open a parser over this volume's MFT, tuned for a sequential scan.
-    ///
-    /// The parser borrows the volume, so reads through [`Volume::read_file`] can
-    /// still happen while it is alive.
-    pub fn open_mft(&self) -> Result<Mft<'_>> {
-        self.open_mft_with(READ_BUFFER)
+/// Decode `$MFT`'s own extent list from record 0.
+///
+/// Record 0 is `$MFT` itself and always sits at the volume's `mft_start_lcn`, so
+/// it can be read without knowing the runlist yet — the extent list is the thing
+/// it contains.
+fn mft_extents(volume: &Volume) -> Result<Vec<Run>> {
+    let mut record0 = vec![0u8; volume.bytes_per_record as usize];
+    volume
+        .read_at(
+            volume.mft_start_lcn * u64::from(volume.bytes_per_cluster),
+            &mut record0,
+        )
+        .context("read MFT record 0")?;
+
+    let entry = MftEntry::from_buffer(record0, 0).context("parse MFT record 0")?;
+    ensure!(
+        entry.valid_fixup != Some(false),
+        "MFT record 0 failed its fixup check"
+    );
+
+    let runs = runs_from(&entry);
+    ensure!(!runs.is_empty(), "could not decode the MFT runlist");
+    Ok(runs)
+}
+
+// ---------------------------------------------------------------------------
+// Parser over the volume
+// ---------------------------------------------------------------------------
+
+/// A [`MftParser`] wired to a [`Volume`].
+pub struct Mft<'a> {
+    volume: &'a Volume,
+    parser: MftParser<BufReader<MftStream<'a>>>,
+    /// Bytes covered by the decoded MFT extent list, for cross-checking against
+    /// [`Volume::mft_valid_len`].
+    mapped_bytes: u64,
+}
+
+impl<'a> Mft<'a> {
+    /// Open the MFT of `volume`, tuned for a sequential scan.
+    pub fn open(volume: &'a Volume) -> Result<Self> {
+        Self::open_with(volume, READ_BUFFER)
     }
 
-    /// Open a parser with an explicit buffer size.
+    /// Open the MFT with an explicit read buffer size.
     ///
     /// Size matters more than it looks, in both directions: a sequential scan
     /// wants a large buffer (1 MiB cut this volume's scan from 5.0 s to 2.5 s by
     /// dropping the syscall count), while random access wants a small one, because
     /// every `seek` discards the buffer and turns the next read into a full
     /// refill.
-    pub fn open_mft_with(&self, capacity: usize) -> Result<Mft<'_>> {
+    pub fn open_with(volume: &'a Volume, capacity: usize) -> Result<Self> {
+        let runs = mft_extents(volume)?;
+        let mapped_bytes = runs
+            .iter()
+            .map(|run| run.clusters * u64::from(volume.bytes_per_cluster))
+            .sum();
+
         let stream = MftStream {
-            volume: self,
+            volume,
+            runs,
+            valid_len: volume.mft_valid_len,
             pos: 0,
         };
         let reader = BufReader::with_capacity(capacity.max(1024), stream);
-        let parser = MftParser::from_read_seek(reader, Some(self.mft_valid_len))
+        let parser = MftParser::from_read_seek(reader, Some(volume.mft_valid_len))
             .context("open the MFT with the mft parser")?;
-        Ok(Mft { parser })
+
+        Ok(Mft {
+            volume,
+            parser,
+            mapped_bytes,
+        })
     }
-}
 
-/// A [`MftParser`] wired to a [`Volume`].
-pub struct Mft<'a> {
-    parser: MftParser<BufReader<MftStream<'a>>>,
-}
+    /// Bytes covered by the decoded MFT extent list.
+    pub fn mapped_bytes(&self) -> u64 {
+        self.mapped_bytes
+    }
 
-impl Mft<'_> {
     /// Number of slots in the MFT, including freed ones.
     pub fn record_count(&self) -> u64 {
         self.parser.get_entry_count()
@@ -446,6 +536,46 @@ impl Mft<'_> {
     /// find them.
     pub fn extensions_of(&mut self, entry: &MftEntry) -> Vec<MftEntry> {
         self.parser.get_extension_entries(entry)
+    }
+
+    /// Read the payload of a file by following its extents.
+    ///
+    /// At most `limit` bytes are returned, and never more than
+    /// [`MAX_READ_BYTES`]. Bytes past `initialized_size` stay zero instead of
+    /// being taken from disk: those clusters may hold other files' stale data,
+    /// and the operating system would never expose them.
+    pub fn read_file(&self, record: &FileRecord, limit: u64) -> Result<Vec<u8>> {
+        ensure!(
+            !record.is_encrypted,
+            "{}: encrypted (EFS) files cannot be read from the raw volume",
+            record.name
+        );
+        ensure!(
+            !record.is_compressed,
+            "{}: compressed files are not supported",
+            record.name
+        );
+
+        let want = record.size.min(limit).min(MAX_READ_BYTES);
+        if want == 0 {
+            return Ok(Vec::new());
+        }
+
+        if let Some(data) = &record.resident_data {
+            let n = (data.len() as u64).min(want) as usize;
+            return Ok(data[..n].to_vec());
+        }
+
+        // Zero-filled first, so holes and the tail past `initialized_size` come
+        // out as zeros without a branch for either.
+        let mut out = vec![0u8; want as usize];
+        let readable = want.min(record.initialized_size) as usize;
+
+        self.volume
+            .read_extents(&record.runs, &mut out[..readable])
+            .with_context(|| format!("read the extents of {}", record.name))?;
+
+        Ok(out)
     }
 }
 
