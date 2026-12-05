@@ -322,72 +322,123 @@
 
 <hr class="sep">
 <!-- ============================ 图 5 ============================ -->
-<svg viewBox="0 0 1600 700" role="img" aria-label="图5 runlist 的字节编码">
+<svg viewBox="0 0 1600 800" role="img" aria-label="图5 runlist 的字节编码">
   <text class="t-fno" x="40" y="34">图 5</text>
-  <text class="t-ttl" x="90" y="34">这张表在盘上，就是一串字节</text>
-  <text class="t-dep" x="40" y="62">新概念：每段的编码 = <tspan class="hl">1 个说明字节</tspan> + 长度 + 偏移（<tspan class="hl">相对上一段</tspan>，可正可负）　｜　依赖：图 4 的表</text>
+  <text class="t-ttl" x="90" y="34">第一个字节决定后面每个字段有多宽</text>
+  <text class="t-dep" x="40" y="62">新概念：每段的编码 = 说明字节 + 长度 + 偏移（相对上一段，可正可负）　｜　依赖：图 4 的表</text>
 
-  <text class="t-small" x="80" y="104">以「长度 4 格、起点 LCN 5000」这一段为例，它写成这样 5 个字节：</text>
+  <!-- inline legend -->
+  <rect x="1180" y="44" width="18" height="18" rx="3" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono-s" x="1206" y="58">长度</text>
+  <rect x="1270" y="44" width="18" height="18" rx="3" fill="#fef3c7" stroke="#d97706"/>
+  <text class="t-mono-s" x="1296" y="58">偏移</text>
 
-  <rect x="80"  y="118" width="110" height="70" rx="5" fill="#e2e8f0" stroke="#64748b"/>
-  <text class="t-mono" x="135" y="160" text-anchor="middle">21</text>
-  <rect x="200" y="118" width="110" height="70" rx="5" fill="#dbeafe" stroke="#2563eb"/>
-  <text class="t-mono" x="255" y="160" text-anchor="middle">04</text>
-  <rect x="320" y="118" width="110" height="70" rx="5" fill="#dbeafe" stroke="#2563eb"/>
-  <text class="t-mono" x="375" y="160" text-anchor="middle">88</text>
-  <rect x="440" y="118" width="110" height="70" rx="5" fill="#dbeafe" stroke="#2563eb"/>
-  <text class="t-mono" x="495" y="160" text-anchor="middle">13</text>
-  <rect x="560" y="118" width="110" height="70" rx="5" fill="#f1f5f9" stroke="#94a3b8"/>
-  <text class="t-mono" x="615" y="160" text-anchor="middle">00</text>
+  <!-- ================= segment 1 ================= -->
+  <text class="t-mono-s" x="40" y="106">段 1　第一个字节</text>
 
-  <text class="t-mono-s" x="135" y="212" text-anchor="middle">说明字节</text>
-  <text class="t-mono-s" x="135" y="230" text-anchor="middle">「后面怎么读」</text>
+  <!-- bits of 0x21 -->
+  <g>
+    <rect x="60"  y="118" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="88"  y="118" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="116" y="118" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="144" y="118" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="172" y="118" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
+    <rect x="200" y="118" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
+    <rect x="228" y="118" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
+    <rect x="256" y="118" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
 
-  <text class="t-mono-s" x="255" y="212" text-anchor="middle">长度</text>
-  <text class="t-mono-s" x="255" y="230" text-anchor="middle">= 4 格</text>
+    <text class="t-mono-s" x="74"  y="146" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="102" y="146" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="130" y="146" text-anchor="middle">1</text>
+    <text class="t-mono-s" x="158" y="146" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="186" y="146" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="214" y="146" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="242" y="146" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="270" y="146" text-anchor="middle">1</text>
 
-  <text class="t-mono-s" x="435" y="212" text-anchor="middle">起点（小端）</text>
-  <text class="t-mono-s" x="435" y="230" text-anchor="middle">0x1388 = 5000</text>
+    <text class="t-mono-s" x="102" y="178" text-anchor="middle">2</text>
+    <text class="t-mono-s" x="242" y="178" text-anchor="middle">1</text>
 
-  <text class="t-mono-s" x="615" y="212" text-anchor="middle">到此结束</text>
+    <text class="t-mono" x="60" y="200">0x21</text>
+  </g>
 
-  <rect x="720" y="104" width="840" height="152" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text class="t-mono" x="740" y="132">0x21 = 0010 0001</text>
-  <text class="t-mono-s" x="760" y="156">高 4 位 = 2　→　偏移占 2 个字节</text>
-  <text class="t-mono-s" x="760" y="178">低 4 位 = 1　→　长度占 1 个字节</text>
-  <text class="t-small" x="740" y="208">所以这一段总共 1 + 1 + 2 = 4 个字节，再加上结尾的 00。</text>
-  <text class="t-small" x="740" y="230">数值小时写成 0x11，两段各占 1 字节。数值大时写成 0x31，各占 3 字节。</text>
-  <text class="t-small" x="740" y="250">这就是 runlist 长度不固定的原因。</text>
+  <!-- fields, widths to scale: 1 byte = 120 px -->
+  <rect x="380" y="118" width="120" height="80" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text class="t-mono" x="440" y="164" text-anchor="middle">04</text>
+  <text class="t-mono-s" x="440" y="220" text-anchor="middle">长度</text>
 
-  <line x1="60" y1="290" x2="1560" y2="290" stroke="#e2e8f0"/>
+  <rect x="500" y="118" width="240" height="80" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t-mono" x="620" y="164" text-anchor="middle">88 13</text>
+  <text class="t-mono-s" x="620" y="220" text-anchor="middle">偏移</text>
 
-  <text class="t-small" x="80" y="324">如果文件不连续，后面还会有第二段。第二段的偏移<tspan class="hl">不是绝对值，而是和上一段的差</tspan>：</text>
+  <rect x="780" y="118" width="120" height="80" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="840" y="164" text-anchor="middle">00</text>
+  <text class="t-mono-s" x="840" y="220" text-anchor="middle">结束</text>
 
-  <rect x="80" y="340" width="470" height="72" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
-  <text class="t-mono" x="98" y="368">21 04 88 13　<tspan fill="#7c3aed" font-weight="700">11 02 F8</tspan>　00</text>
-  <text class="t-mono-s" x="98" y="392">第一段　　　　第二段</text>
+  <text class="t-mono" x="940" y="160">4 格</text>
+  <text class="t-mono" x="940" y="186">LCN 5000</text>
 
-  <path d="M 566 376 H 640" stroke="#475569" stroke-width="1.8" fill="none" marker-end="url(#ag)"/>
+  <!-- ================= segment 2 ================= -->
+  <text class="t-mono-s" x="40" y="306">段 2　同一个文件</text>
 
-  <rect x="652" y="340" width="908" height="72" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text class="t-mono" x="672" y="368">11 02 F8　→　长度占 1 字节，偏移占 1 字节。长度 = 2，偏移 = 0xF8</text>
-  <text class="t-mono" x="672" y="394">0xF8 按有符号解释 = −8　→　5000 + (−8) = <tspan font-weight="700">4992</tspan></text>
+  <g>
+    <rect x="60"  y="318" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="88"  y="318" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="116" y="318" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="144" y="318" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="172" y="318" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
+    <rect x="200" y="318" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
+    <rect x="228" y="318" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
+    <rect x="256" y="318" width="28" height="40" fill="#dbeafe" stroke="#2563eb"/>
 
-  <rect x="80" y="440" width="1480" height="120" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
-  <text class="t-small" x="100" y="468">所以第二段落在 LCN 4992，也就是第一段的<tspan class="hl">前面</tspan>。图上画成这样：</text>
+    <text class="t-mono-s" x="74"  y="346" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="102" y="346" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="130" y="346" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="158" y="346" text-anchor="middle">1</text>
+    <text class="t-mono-s" x="186" y="346" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="214" y="346" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="242" y="346" text-anchor="middle">0</text>
+    <text class="t-mono-s" x="270" y="346" text-anchor="middle">1</text>
 
-  <rect x="120" y="486" width="140" height="46" rx="4" fill="#dbeafe" stroke="#2563eb"/>
-  <text class="t-mono-s" x="190" y="514" text-anchor="middle">4990..4993</text>
-  <rect x="264" y="486" width="140" height="46" rx="4" fill="#dbeafe" stroke="#2563eb"/>
-  <text class="t-mono-s" x="334" y="514" text-anchor="middle">4992..4993</text>
-  <rect x="408" y="486" width="140" height="46" rx="4" fill="#dcfce7" stroke="#16a34a"/>
-  <text class="t-mono-s" x="478" y="514" text-anchor="middle">5000..5003</text>
+    <text class="t-mono-s" x="102" y="378" text-anchor="middle">1</text>
+    <text class="t-mono-s" x="242" y="378" text-anchor="middle">1</text>
 
-  <text class="t-small" x="600" y="504">绿色是第一段（4 格），蓝色是第二段（2 格，从 4992 开始）。</text>
-  <text class="t-small" x="600" y="528">两段叠在一起正好是文件的前 6 格，但在盘上是倒着放的。</text>
+    <text class="t-mono" x="60" y="400">0x11</text>
+  </g>
 
-  <text class="t-take" x="40" y="620">一句话：runlist 里的偏移是<tspan class="hl">相对上一段</tspan>的有符号差值，所以解码时必须一路累加，不能当成绝对地址。</text>
-  <text class="t-small" x="40" y="650">碎片化严重的文件，runlist 会很长。每一小段要 4 个字节左右。</text>
+  <rect x="380" y="318" width="120" height="80" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text class="t-mono" x="440" y="364" text-anchor="middle">02</text>
+  <text class="t-mono-s" x="440" y="420" text-anchor="middle">长度</text>
+
+  <rect x="500" y="318" width="120" height="80" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t-mono" x="560" y="364" text-anchor="middle">F8</text>
+  <text class="t-mono-s" x="560" y="420" text-anchor="middle">偏移</text>
+
+  <rect x="660" y="318" width="120" height="80" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="720" y="364" text-anchor="middle">00</text>
+  <text class="t-mono-s" x="720" y="420" text-anchor="middle">结束</text>
+
+  <text class="t-mono" x="820" y="360">2 格</text>
+  <text class="t-mono" x="820" y="386">5000 − 8</text>
+
+  <!-- the two offsets side by side, to scale -->
+  <line x1="60" y1="252" x2="1560" y2="252" stroke="#26344a"/>
+  
+  <!-- ================= the −8 ================= -->
+  <text class="t-mono-s" x="40" y="506">第二段落在第一段左边</text>
+
+  <rect x="300" y="530" width="240" height="70" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t-mono-s" x="420" y="570" text-anchor="middle">4992 .. 4993</text>
+
+  <text class="t-mono-s" x="580" y="570" text-anchor="middle">…</text>
+
+  <rect x="640"  y="530" width="480" height="70" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="880" y="570" text-anchor="middle">LCN 5000 .. 5003</text>
+
+  <path d="M 660 596 C 600 640 520 640 500 606" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#ao)"/>
+  <text class="t-mono" x="536" y="668">−8</text>
+
+  <text class="t-take" x="40" y="716">一句话：偏移存的是差值。解码时要接着上一段的起点累加。</text>
 </svg>
 
 <!-- ============================ 图 6 ============================ -->
