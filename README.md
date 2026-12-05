@@ -19,11 +19,10 @@ created under `crates/` to join the build.
 
 ## Docs
 
-- [`docs/ntfs-attribute-list.html`](docs/ntfs-attribute-list.html) — five
-  figures in one page: how `$ATTRIBUTE_LIST` points at extension records; the
-  non-resident variant that forces a full-table scan; the three address spaces
-  (record references, VCN, LCN); the field layout of every attribute; and a
-  byte-by-byte decode of a runlist into an LCN range.
+- [`docs/ntfs-primer.html`](docs/ntfs-primer.html) — eleven figures that build
+  NTFS up one concept at a time: clusters and LCN, then VCN, then the runlist and
+  its byte encoding, then MFT records and attributes, then the two kinds of
+  pointer, and finally `$ATTRIBUTE_LIST`.
 
 ## Development
 

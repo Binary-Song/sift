@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>从零理解 NTFS：簇、VCN、LCN、runlist、记录、属性、引用</title>
+<style>
+  html, body {
+    margin: 0; padding: 24px; background: #eef2f7;
+    font-family: "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+    color: #1e293b;
+  }
+  .sheet {
+    max-width: 1640px; margin: 0 auto; background: #fff;
+    border: 1px solid #cbd5e1; border-radius: 14px; padding: 8px;
+    box-shadow: 0 8px 28px rgba(15, 23, 42, .08);
+  }
+  svg { display: block; width: 100%; height: auto; }
+  .t-title { font-size: 24px; font-weight: 700; fill: #0f172a; }
+  .t-sub   { font-size: 13.5px; fill: #64748b; }
+  .t-fno   { font-size: 12px; font-weight: 700; fill: #94a3b8; letter-spacing: .12em; }
+  .t-ttl   { font-size: 19px; font-weight: 700; fill: #0f172a; }
+  .t-dep   { font-size: 12.5px; fill: #64748b; }
+  .t-zone  { font-size: 12.5px; font-weight: 700; fill: #475569; letter-spacing: .04em; }
+  .t-mono  { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; fill: #1e293b; }
+  .t-mono-s{ font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; fill: #64748b; }
+  .t-small { font-size: 12px; fill: #475569; }
+  .t-head  { font-size: 13px; font-weight: 700; fill: #1e293b; }
+  .t-big   { font-family: Consolas, "Cascadia Mono", monospace; font-size: 20px; font-weight: 700; fill: #1e293b; }
+  .t-take  { font-size: 13.5px; font-weight: 600; fill: #0f172a; }
+  .hl      { font-weight: 700; fill: #0f172a; }
+  .legend  { font-size: 12px; fill: #475569; }
+  .sep     { height: 1px; background: #e2e8f0; margin: 26px 24px; border: 0; }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/></marker>
+  <marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed"/></marker>
+  <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/></marker>
+  <marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#d97706"/></marker>
+</defs></svg>
+
+<svg viewBox="0 0 1600 210" role="img" aria-label="页首">
+  <text class="t-title" x="40" y="52">从零理解 NTFS</text>
+  <text class="t-sub"   x="40" y="82">十一张图，一次只加一个概念。每张图开头写明它新引入什么、依赖前面的哪张。</text>
+
+  <g transform="translate(40, 108)">
+    <rect x="0" y="0" width="16" height="16" rx="3" fill="#e2e8f0" stroke="#64748b"/>
+    <text class="legend" x="26" y="13">盘上的格子（簇）</text>
+    <rect x="200" y="0" width="16" height="16" rx="3" fill="#dcfce7" stroke="#16a34a"/>
+    <text class="legend" x="226" y="13">文件的数据 / 名字</text>
+    <rect x="400" y="0" width="16" height="16" rx="3" fill="#dbeafe" stroke="#2563eb"/>
+    <text class="legend" x="426" y="13">runlist（段表）</text>
+    <rect x="600" y="0" width="16" height="16" rx="3" fill="#ede9fe" stroke="#7c3aed"/>
+    <text class="legend" x="626" y="13">记录</text>
+    <rect x="740" y="0" width="16" height="16" rx="3" fill="#fef3c7" stroke="#d97706"/>
+    <text class="legend" x="766" y="13">属性清单</text>
+  </g>
+
+  <text class="t-small" x="40" y="158">读法：每张图底部有一句总结。遇到看不懂的地方，回到它「依赖」的那张图。</text>
+  <text class="t-small" x="40" y="180">全部图里，凡是「指向」，都画成带箭头的实线，并在箭头旁写清指向的是「记录」还是「格子」。</text>
+</svg>
+
+<hr class="sep">
+<!-- ============================ 图 1 ============================ -->
+<svg viewBox="0 0 1600 470" role="img" aria-label="图1 盘是一排等大的格子">
+  <text class="t-fno" x="40" y="34">图 1</text>
+  <text class="t-ttl" x="90" y="34">盘，就是一排等大的格子</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">簇</tspan>（cluster），它的编号叫 <tspan class="hl">LCN</tspan>　｜　依赖：无，从这里开始</text>
+
+  <g>
+    <rect x="80"   y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="210"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="340"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="470"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="600"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="730"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="860"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="990"  y="130" width="130" height="90" fill="#e2e8f0" stroke="#64748b"/>
+
+    <text class="t-mono" x="145" y="182" text-anchor="middle">0</text>
+    <text class="t-mono" x="275" y="182" text-anchor="middle">1</text>
+    <text class="t-mono" x="405" y="182" text-anchor="middle">2</text>
+    <text class="t-mono" x="535" y="182" text-anchor="middle">3</text>
+    <text class="t-mono" x="665" y="182" text-anchor="middle">4</text>
+    <text class="t-mono" x="795" y="182" text-anchor="middle">5</text>
+    <text class="t-mono" x="925" y="182" text-anchor="middle">6</text>
+    <text class="t-mono" x="1055" y="182" text-anchor="middle">7</text>
+
+    <text class="t-mono-s" x="1160" y="185" text-anchor="middle">……</text>
+
+    <rect x="1210" y="130" width="130" height="90" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+    <text class="t-mono" x="1275" y="182" text-anchor="middle">5000</text>
+
+    <text class="t-mono-s" x="1420" y="185" text-anchor="middle">……</text>
+  </g>
+
+  <text class="t-small" x="80" y="248">每一格一样大：4096 字节。整个卷有几十万到上千万格。</text>
+  <text class="t-small" x="1210" y="248">这一格的名字就叫 <tspan class="hl">LCN 5000</tspan></text>
+
+  <rect x="40" y="290" width="1520" height="70" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="318">LCN 0 = 第 0 格　　LCN 1 = 第 1 格　　…　　LCN 5000 = 第 5000 格</text>
+  <text class="t-small" x="60" y="342">后面出现的所有「盘上的位置」，都是用「第几格」来表达的。这里先只记住这一件事。</text>
+
+  <text class="t-take" x="40" y="404">一句话：LCN 是「卷上第几格」，不是字节偏移，也不是文件名。</text>
+</svg>
+
+<!-- ============================ 图 2 ============================ -->
+<svg viewBox="0 0 1600 540" role="img" aria-label="图2 文件占若干格">
+  <text class="t-fno" x="40" y="34">图 2</text>
+  <text class="t-ttl" x="90" y="34">一个文件，占用若干个格子</text>
+  <text class="t-dep" x="40" y="62">新概念：文件的内容分成块，放进盘上空闲的格子。这些格子不一定挨着。　｜　依赖：图 1 的「格」</text>
+
+  <!-- file -->
+  <text class="t-small" x="100" y="112">文件的内容</text>
+  <rect x="100" y="124" width="220" height="90" fill="#dcfce7" stroke="#16a34a"/>
+  <rect x="100" y="214" width="220" height="90" fill="#dcfce7" stroke="#16a34a"/>
+  <rect x="100" y="304" width="220" height="90" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="210" y="174" text-anchor="middle">第 0 块</text>
+  <text class="t-mono" x="210" y="264" text-anchor="middle">第 1 块</text>
+  <text class="t-mono" x="210" y="354" text-anchor="middle">第 2 块</text>
+
+  <!-- volume rail -->
+  <text class="t-small" x="560" y="112">盘（卷）</text>
+  <rect x="560" y="160" width="940" height="80" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+
+  <rect x="600"  y="160" width="120" height="80" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="660" y="206" text-anchor="middle">LCN 900</text>
+  <rect x="720"  y="160" width="120" height="80" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="780" y="206" text-anchor="middle">LCN 901</text>
+
+  <rect x="1140" y="160" width="120" height="80" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="1200" y="206" text-anchor="middle">LCN 4000</text>
+
+  <!-- arrows -->
+  <path d="M 322 158 C 460 158 500 190 598 196" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+  <path d="M 322 250 C 470 250 520 214 598 208" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+  <path d="M 322 342 C 620 342 860 250 1138 208" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+
+
+  <rect x="40" y="376" width="1520" height="96" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="404">文件从第 0 块开始数。盘从第 0 格开始数。两个编号互不相干。</text>
+  <text class="t-small" x="60" y="428">第 0 块和第 1 块挨着，落在 900 和 901 两格。第 2 块在很远的 4000 格。</text>
+  <text class="t-small" x="60" y="452">中间 902..3999 这些格子，可能被别的文件占着。下一张图给两个编号起名字。</text>
+
+  <text class="t-take" x="40" y="490">一句话：文件占用的不是盘上一整段连续空间，而是一组散开的格子。</text>
+</svg>
+
+<!-- ============================ 图 3 ============================ -->
+<svg viewBox="0 0 1600 560" role="img" aria-label="图3 VCN 与 LCN">
+  <text class="t-fno" x="40" y="34">图 3</text>
+  <text class="t-ttl" x="90" y="34">两个编号：VCN 和 LCN</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">VCN</tspan>，即文件内部的「第几块」，每条流都从 0 开始。　｜　依赖：图 2</text>
+
+  <text class="t-small" x="100" y="112">文件这一侧，编号叫 VCN</text>
+  <rect x="100" y="124" width="220" height="90" fill="#dcfce7" stroke="#16a34a"/>
+  <rect x="100" y="214" width="220" height="90" fill="#dcfce7" stroke="#16a34a"/>
+  <rect x="100" y="304" width="220" height="90" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="210" y="164" text-anchor="middle">vcn 0</text>
+  <text class="t-mono-s" x="210" y="188" text-anchor="middle">→ LCN 900</text>
+  <text class="t-mono" x="210" y="254" text-anchor="middle">vcn 1</text>
+  <text class="t-mono-s" x="210" y="278" text-anchor="middle">→ LCN 901</text>
+  <text class="t-mono" x="210" y="344" text-anchor="middle">vcn 2</text>
+  <text class="t-mono-s" x="210" y="368" text-anchor="middle">→ LCN 4000</text>
+
+  <text class="t-small" x="560" y="112">盘这一侧，编号叫 LCN</text>
+  <rect x="560" y="160" width="940" height="80" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <rect x="600"  y="160" width="120" height="80" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="660" y="206" text-anchor="middle">LCN 900</text>
+  <rect x="720"  y="160" width="120" height="80" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="780" y="206" text-anchor="middle">LCN 901</text>
+  <rect x="1140" y="160" width="120" height="80" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="1200" y="206" text-anchor="middle">LCN 4000</text>
+
+  <path d="M 322 158 C 460 158 500 190 598 196" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+  <path d="M 322 250 C 470 250 520 214 598 208" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+  <path d="M 322 342 C 620 342 860 250 1138 208" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#ag)"/>
+
+
+  <rect x="40" y="404" width="740" height="86" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text class="t-mono" x="60" y="432">VCN：文件里第几块</text>
+  <text class="t-small" x="60" y="456">从 0 开始，和盘上的位置无关。</text>
+  <text class="t-small" x="60" y="476">同一个文件，换个位置存，VCN 不变。</text>
+
+  <rect x="820" y="404" width="740" height="86" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="840" y="432">LCN：盘上第几格</text>
+  <text class="t-small" x="840" y="456">整个卷一个编号，所有文件共用。</text>
+  <text class="t-small" x="840" y="476">簇 0 是卷的最开头（引导扇区那一带）。</text>
+
+  <text class="t-take" x="40" y="524">一句话：VCN 和 LCN 是两套独立编号，文件要用「一张对照表」才能落到盘上。</text>
+</svg>
+
+<!-- ============================ 图 4 ============================ -->
+<svg viewBox="0 0 1600 640" role="img" aria-label="图4 runlist 对照表">
+  <text class="t-fno" x="40" y="34">图 4</text>
+  <text class="t-ttl" x="90" y="34">把对照关系写成一张表：runlist</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">runlist</tspan> = 一串「连续段」，每段只记 <tspan class="hl">长度</tspan> 和 <tspan class="hl">起点 LCN</tspan>　｜　依赖：图 3 的 VCN / LCN</text>
+
+  <!-- table -->
+  <rect x="80" y="96" width="1440" height="188" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text class="t-mono-s" x="100" y="122">段</text>
+  <text class="t-mono-s" x="180" y="122">覆盖文件里的</text>
+  <text class="t-mono-s" x="460" y="122">长度</text>
+  <text class="t-mono-s" x="620" y="122">从盘上哪一格开始（LCN）</text>
+
+  <line x1="96" y1="132" x2="1504" y2="132" stroke="#e2e8f0"/>
+
+  <text class="t-mono" x="100" y="168">1</text>
+  <text class="t-mono" x="180" y="168">vcn 0 .. 99</text>
+  <text class="t-mono" x="460" y="168">100 格</text>
+  <text class="t-mono" x="620" y="168">LCN 900</text>
+  <line x1="96" y1="182" x2="1504" y2="182" stroke="#f1f5f9"/>
+
+  <text class="t-mono" x="100" y="220">2</text>
+  <text class="t-mono" x="180" y="220">vcn 100 .. 199</text>
+  <text class="t-mono" x="460" y="220">100 格</text>
+  <text class="t-mono" x="620" y="220">LCN 4000</text>
+  <line x1="96" y1="234" x2="1504" y2="234" stroke="#f1f5f9"/>
+
+  <text class="t-mono" x="100" y="272">3</text>
+  <text class="t-mono" x="180" y="272">vcn 200 .. 299</text>
+  <text class="t-mono" x="460" y="272">100 格</text>
+  <text class="t-mono" x="620" y="272">LCN 1200</text>
+
+  <text class="t-small" x="900" y="168">第一段</text>
+  <text class="t-small" x="900" y="220">第二段</text>
+  <text class="t-small" x="900" y="272">第三段</text>
+
+  <!-- rails -->
+  <rect x="80" y="360" width="1440" height="52" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <text class="t-mono-s" x="80" y="348">盘上这三段的位置（注意第二段跑到了最右边）</text>
+
+  <rect x="140"  y="360" width="420" height="52" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text class="t-mono-s" x="350" y="392" text-anchor="middle">① LCN 900 .. 999</text>
+
+  <rect x="700"  y="360" width="420" height="52" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text class="t-mono-s" x="910" y="392" text-anchor="middle">③ LCN 1200 .. 1299</text>
+
+  <rect x="1160" y="360" width="340" height="52" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text class="t-mono-s" x="1330" y="392" text-anchor="middle">② LCN 4000 .. 4099</text>
+
+  <text class="t-small" x="80" y="470">第 1 段在盘左边，第 2 段在最右边，第 3 段夹在中间。三个段的先后顺序和它们在盘上的左右位置无关。</text>
+
+  <rect x="40" y="496" width="1520" height="74" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="524">为什么可以只记「起点 + 长度」？因为这 100 格是连续存放的，逐个记太浪费。</text>
+  <text class="t-small" x="60" y="548">一个文件有多少段，这张表就有多少行。表本身叫 runlist。</text>
+
+  <text class="t-take" x="40" y="608">一句话：runlist 把「文件里的哪几块」写成「盘上从哪格开始、连续几格」。</text>
+</svg>
+
+<hr class="sep">
+<!-- ============================ 图 5 ============================ -->
+<svg viewBox="0 0 1600 700" role="img" aria-label="图5 runlist 的字节编码">
+  <text class="t-fno" x="40" y="34">图 5</text>
+  <text class="t-ttl" x="90" y="34">这张表在盘上，就是一串字节</text>
+  <text class="t-dep" x="40" y="62">新概念：每段的编码 = <tspan class="hl">1 个说明字节</tspan> + 长度 + 偏移（<tspan class="hl">相对上一段</tspan>，可正可负）　｜　依赖：图 4 的表</text>
+
+  <text class="t-small" x="80" y="104">以「长度 4 格、起点 LCN 5000」这一段为例，它写成这样 5 个字节：</text>
+
+  <rect x="80"  y="118" width="110" height="70" rx="5" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="135" y="160" text-anchor="middle">21</text>
+  <rect x="200" y="118" width="110" height="70" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="255" y="160" text-anchor="middle">04</text>
+  <rect x="320" y="118" width="110" height="70" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="375" y="160" text-anchor="middle">88</text>
+  <rect x="440" y="118" width="110" height="70" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="495" y="160" text-anchor="middle">13</text>
+  <rect x="560" y="118" width="110" height="70" rx="5" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="615" y="160" text-anchor="middle">00</text>
+
+  <text class="t-mono-s" x="135" y="212" text-anchor="middle">说明字节</text>
+  <text class="t-mono-s" x="135" y="230" text-anchor="middle">「后面怎么读」</text>
+
+  <text class="t-mono-s" x="255" y="212" text-anchor="middle">长度</text>
+  <text class="t-mono-s" x="255" y="230" text-anchor="middle">= 4 格</text>
+
+  <text class="t-mono-s" x="435" y="212" text-anchor="middle">起点（小端）</text>
+  <text class="t-mono-s" x="435" y="230" text-anchor="middle">0x1388 = 5000</text>
+
+  <text class="t-mono-s" x="615" y="212" text-anchor="middle">到此结束</text>
+
+  <rect x="720" y="104" width="840" height="152" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="740" y="132">0x21 = 0010 0001</text>
+  <text class="t-mono-s" x="760" y="156">高 4 位 = 2　→　偏移占 2 个字节</text>
+  <text class="t-mono-s" x="760" y="178">低 4 位 = 1　→　长度占 1 个字节</text>
+  <text class="t-small" x="740" y="208">所以这一段总共 1 + 1 + 2 = 4 个字节，再加上结尾的 00。</text>
+  <text class="t-small" x="740" y="230">数值小时写成 0x11，两段各占 1 字节。数值大时写成 0x31，各占 3 字节。</text>
+  <text class="t-small" x="740" y="250">这就是 runlist 长度不固定的原因。</text>
+
+  <line x1="60" y1="290" x2="1560" y2="290" stroke="#e2e8f0"/>
+
+  <text class="t-small" x="80" y="324">如果文件不连续，后面还会有第二段。第二段的偏移<tspan class="hl">不是绝对值，而是和上一段的差</tspan>：</text>
+
+  <rect x="80" y="340" width="470" height="72" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text class="t-mono" x="98" y="368">21 04 88 13　<tspan fill="#7c3aed" font-weight="700">11 02 F8</tspan>　00</text>
+  <text class="t-mono-s" x="98" y="392">第一段　　　　第二段</text>
+
+  <path d="M 566 376 H 640" stroke="#475569" stroke-width="1.8" fill="none" marker-end="url(#ag)"/>
+
+  <rect x="652" y="340" width="908" height="72" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="672" y="368">11 02 F8　→　长度占 1 字节，偏移占 1 字节。长度 = 2，偏移 = 0xF8</text>
+  <text class="t-mono" x="672" y="394">0xF8 按有符号解释 = −8　→　5000 + (−8) = <tspan font-weight="700">4992</tspan></text>
+
+  <rect x="80" y="440" width="1480" height="120" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-small" x="100" y="468">所以第二段落在 LCN 4992，也就是第一段的<tspan class="hl">前面</tspan>。图上画成这样：</text>
+
+  <rect x="120" y="486" width="140" height="46" rx="4" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono-s" x="190" y="514" text-anchor="middle">4990..4993</text>
+  <rect x="264" y="486" width="140" height="46" rx="4" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono-s" x="334" y="514" text-anchor="middle">4992..4993</text>
+  <rect x="408" y="486" width="140" height="46" rx="4" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono-s" x="478" y="514" text-anchor="middle">5000..5003</text>
+
+  <text class="t-small" x="600" y="504">绿色是第一段（4 格），蓝色是第二段（2 格，从 4992 开始）。</text>
+  <text class="t-small" x="600" y="528">两段叠在一起正好是文件的前 6 格，但在盘上是倒着放的。</text>
+
+  <text class="t-take" x="40" y="620">一句话：runlist 里的偏移是<tspan class="hl">相对上一段</tspan>的有符号差值，所以解码时必须一路累加，不能当成绝对地址。</text>
+  <text class="t-small" x="40" y="650">碎片化严重的文件，runlist 会很长。每一小段要 4 个字节左右。</text>
+</svg>
+
+<!-- ============================ 图 6 ============================ -->
+<svg viewBox="0 0 1600 620" role="img" aria-label="图6 记录与 MFT">
+  <text class="t-fno" x="40" y="34">图 6</text>
+  <text class="t-ttl" x="90" y="34">这些信息存在哪里：记录与 MFT</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">MFT</tspan>（一张记录表）与 <tspan class="hl">记录</tspan>（定长 1024 字节的格子）　｜　依赖：图 1 的「格」</text>
+
+  <text class="t-small" x="80" y="104">盘上有一大块区域，专门放这张表：</text>
+
+  <rect x="80" y="118" width="1440" height="60" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <rect x="200" y="118" width="520" height="60" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text class="t-mono-s" x="460" y="154" text-anchor="middle">MFT 占的格子（这块也是从 runlist 换算来的）</text>
+  <text class="t-mono-s" x="90" y="154">卷的开头…</text>
+  <text class="t-mono-s" x="1400" y="154" text-anchor="end">…卷的后面</text>
+
+  <path d="M 460 178 V 214" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#ap)"/>
+
+  <text class="t-small" x="80" y="240">把这块放大：它就是一张表，被切成等大的格子，每格 1024 字节，叫一条<tspan class="hl">记录</tspan>。</text>
+
+  <g>
+    <rect x="80"   y="256" width="150" height="86" fill="#ede9fe" stroke="#7c3aed"/>
+    <rect x="230"  y="256" width="150" height="86" fill="#ede9fe" stroke="#7c3aed"/>
+    <rect x="380"  y="256" width="150" height="86" fill="#ede9fe" stroke="#7c3aed"/>
+    <rect x="530"  y="256" width="150" height="86" fill="#ede9fe" stroke="#7c3aed"/>
+    <text class="t-mono" x="155" y="304" text-anchor="middle">0</text>
+    <text class="t-mono" x="305" y="304" text-anchor="middle">1</text>
+    <text class="t-mono" x="455" y="304" text-anchor="middle">2</text>
+    <text class="t-mono" x="605" y="304" text-anchor="middle">3</text>
+    <text class="t-mono-s" x="730" y="304" text-anchor="middle">……</text>
+    <rect x="800"  y="256" width="150" height="86" fill="#ede9fe" stroke="#7c3aed" stroke-width="3"/>
+    <text class="t-mono" x="875" y="304" text-anchor="middle">42</text>
+    <text class="t-mono-s" x="1000" y="304" text-anchor="middle">……</text>
+    <rect x="1080" y="256" width="150" height="86" fill="#ede9fe" stroke="#7c3aed"/>
+    <text class="t-mono" x="1155" y="304" text-anchor="middle">N</text>
+  </g>
+
+  <text class="t-mono-s" x="875" y="366" text-anchor="middle">「记录 42」</text>
+  <text class="t-mono-s" x="155" y="366" text-anchor="middle">「记录 0」＝ $MFT 自己</text>
+
+  <rect x="40" y="396" width="1520" height="130" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="424">记录号 = 这是这张表里的第几格。它和 LCN 是两个不同的编号。</text>
+  <text class="t-small" x="60" y="450">记录 42 在盘上哪个位置？要先查 MFT 自己的 runlist 才知道。那是另一层换算。</text>
+  <text class="t-small" x="60" y="474">一个文件的信息（名字、大小、时间、数据在哪）全部住在它的那一条记录里。</text>
+  <text class="t-small" x="60" y="498">表的第 0 格很特殊：它就是 MFT 自己这条流的信息。</text>
+
+  <text class="t-take" x="40" y="572">一句话：记录是 MFT 里定长的一格，记录号是第几格。</text>
+  <text class="t-small" x="40" y="600">下两张图只打开这一条记录，看它里面装了什么。</text>
+</svg>
+
+<!-- ============================ 图 7 ============================ -->
+<svg viewBox="0 0 1600 640" role="img" aria-label="图7 记录内部由属性组成">
+  <text class="t-fno" x="40" y="34">图 7</text>
+  <text class="t-ttl" x="90" y="34">打开一条记录：里面是一串属性</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">属性</tspan>（attribute），即记录内部的一块区域，有类型码和长度。　｜　依赖：图 6 的记录</text>
+
+  <text class="t-small" x="80" y="104">一条记录 1024 字节，内部不是固定布局，而是「一格接一格」排下去：</text>
+
+  <rect x="80" y="124" width="1440" height="230" rx="6" fill="#faf5ff" stroke="#7c3aed" stroke-dasharray="6 4"/>
+  <text class="t-mono-s" x="96" y="146">记录 42（1024 字节）</text>
+
+  <rect x="96"  y="160" width="200" height="72" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="196" y="192" text-anchor="middle">记录头</text>
+  <text class="t-mono-s" x="196" y="212" text-anchor="middle">起点、标志、序号</text>
+
+  <rect x="296" y="160" width="250" height="72" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="421" y="186" text-anchor="middle">$STANDARD_INFORMATION</text>
+  <text class="t-mono-s" x="421" y="208" text-anchor="middle">时间戳、属性位</text>
+
+  <rect x="546" y="160" width="250" height="72" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="671" y="186" text-anchor="middle">$FILE_NAME</text>
+  <text class="t-mono-s" x="671" y="208" text-anchor="middle">名字、父目录</text>
+
+  <rect x="796" y="160" width="250" height="72" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="921" y="186" text-anchor="middle">$DATA</text>
+  <text class="t-mono-s" x="921" y="208" text-anchor="middle">数据在哪</text>
+
+  <rect x="1046" y="160" width="180" height="72" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="4 3"/>
+  <text class="t-mono" x="1136" y="200" text-anchor="middle">结束标记</text>
+
+  <!-- length arrows -->
+  <path d="M 296 252 V 268" stroke="#7c3aed" stroke-width="1.4" fill="none" marker-end="url(#ap)"/>
+  <path d="M 546 252 V 268" stroke="#7c3aed" stroke-width="1.4" fill="none" marker-end="url(#ap)"/>
+  <path d="M 796 252 V 268" stroke="#7c3aed" stroke-width="1.4" fill="none" marker-end="url(#ap)"/>
+  <path d="M 1046 252 V 268" stroke="#7c3aed" stroke-width="1.4" fill="none" marker-end="url(#ap)"/>
+
+  <text class="t-mono-s" x="421" y="288" text-anchor="middle">长度 72</text>
+  <text class="t-mono-s" x="671" y="288" text-anchor="middle">长度 112</text>
+  <text class="t-mono-s" x="921" y="288" text-anchor="middle">长度 80</text>
+  <text class="t-mono-s" x="1136" y="288" text-anchor="middle">到此为止</text>
+
+  <text class="t-small" x="96" y="330">每一块的第一件事都是「我是什么类型」和「我有多长」。所以读的人不需要知道布局，只要不停往后跳即可。</text>
+
+  <rect x="40" y="376" width="1520" height="140" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="404">怎么找某个属性？从头开始，读长度、跳过，直到遇到类型码 0xFFFFFFFF（结束）。</text>
+  <text class="t-small" x="60" y="430">同一个文件可以有多个同类属性，比如很多个 $FILE_NAME（每个硬链接一个）。</text>
+  <text class="t-small" x="60" y="454">所以「$FILE_NAME」不是一个字段，而是可能有多块。</text>
+  <text class="t-small" x="60" y="478">这就为后面「装不下要搬家」埋下了伏笔。</text>
+
+  <text class="t-take" x="40" y="566">一句话：记录内部是一片「按长度串起来的属性」，不是一个固定结构体。</text>
+</svg>
+
+<!-- ============================ 图 8 ============================ -->
+<svg viewBox="0 0 1600 640" role="img" aria-label="图8 常驻与非常驻">
+  <text class="t-fno" x="40" y="34">图 8</text>
+  <text class="t-ttl" x="90" y="34">属性的值，只有两种放法</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">常驻</tspan>（值在记录里）/ <tspan class="hl">非常驻</tspan>（值在簇里，记录里放图 5 那张表）　｜　依赖：图 5 + 图 7</text>
+
+  <!-- resident -->
+  <rect x="80" y="110" width="700" height="180" rx="8" fill="#f0fdf4" stroke="#86efac"/>
+  <text class="t-head" x="100" y="136">常驻 resident</text>
+  <rect x="100" y="150" width="200" height="60" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="200" y="186" text-anchor="middle">属性头</text>
+  <rect x="300" y="150" width="460" height="60" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="530" y="186" text-anchor="middle">值（就在这条记录里）</text>
+  <text class="t-small" x="100" y="240">小数据走这里：比如名字、时间戳、几百字节以内的小文件。</text>
+  <text class="t-small" x="100" y="264">读它不需要碰盘上的其它地方。</text>
+
+  <!-- non-resident -->
+  <rect x="820" y="110" width="740" height="180" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+  <text class="t-head" x="840" y="136">非常驻 non-resident</text>
+  <rect x="840" y="150" width="170" height="60" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="925" y="186" text-anchor="middle">属性头</text>
+  <rect x="1010" y="150" width="240" height="60" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="1130" y="180" text-anchor="middle">runlist</text>
+  <text class="t-mono-s" x="1130" y="198" text-anchor="middle">图 5 的那张表</text>
+  <rect x="1250" y="150" width="290" height="60" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="4 3"/>
+  <text class="t-mono-s" x="1395" y="186" text-anchor="middle">大小、起止 VCN</text>
+  <text class="t-small" x="840" y="240">大数据走这里：文件内容、目录索引、很长的目录页。</text>
+  <text class="t-small" x="840" y="264">记录里没有内容，只有「内容在哪几格」。</text>
+
+  <path d="M 1130 278 V 330" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#ab)"/>
+
+  <rect x="840" y="336" width="720" height="70" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <text class="t-mono-s" x="856" y="362">盘上的格子</text>
+  <rect x="960"  y="344" width="100" height="54" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <rect x="1060" y="344" width="100" height="54" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="1010" y="376" text-anchor="middle">LCN 5000</text>
+  <text class="t-mono-s" x="1110" y="376" text-anchor="middle">LCN 5001</text>
+  <text class="t-small" x="1200" y="376">← 表说：从 5000 开始，连续 4 格</text>
+
+  <rect x="40" y="440" width="1520" height="120" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="468">判断依据不是文件大小，而是属性头里的一个标志位：非驻留 = 1。</text>
+  <text class="t-small" x="60" y="494">一个几百字节的小文件，如果记录里已经被别的属性塞满，它的 $DATA 也可能被迫变成非常驻。</text>
+  <text class="t-small" x="60" y="518">注意：这两种放法里，属性的值要么在记录里，要么在盘上的格子里。都不会指向另一条记录。</text>
+
+  <text class="t-take" x="40" y="600">一句话：属性的值要么内联，要么是一张指向格子的表。到这一张为止，还没有出现记录指向记录的情况。</text>
+</svg>
+
+<hr class="sep">
+<!-- ============================ 图 9 ============================ -->
+<svg viewBox="0 0 1600 660" role="img" aria-label="图9 两种指向">
+  <text class="t-fno" x="40" y="34">图 9</text>
+  <text class="t-ttl" x="90" y="34">现在才出现「指向」：而且只有两种</text>
+  <text class="t-dep" x="40" y="62">新概念：<tspan class="hl">记录引用</tspan>（指向一条记录）/ <tspan class="hl">runlist</tspan>（指向盘上的格子）　｜　依赖：图 6 的记录 + 图 8 的两种放法</text>
+
+  <!-- 记录引用 -->
+  <text class="t-mono" x="80" y="104">A. 指向「记录」</text>
+  <rect x="80" y="116" width="360" height="120" rx="6" fill="#faf5ff" stroke="#7c3aed"/>
+  <text class="t-mono-s" x="96" y="140">记录 42</text>
+  <rect x="100" y="152" width="320" height="44" fill="#ffffff" stroke="#7c3aed"/>
+  <text class="t-mono" x="116" y="180">某字段 = 记录引用</text>
+
+  <path d="M 444 174 H 620" stroke="#7c3aed" stroke-width="2.4" fill="none" marker-end="url(#ap)"/>
+  <text class="t-mono-s" x="448" y="164">指针</text>
+
+  <text class="t-mono-s" x="680" y="146">记录表（MFT）</text>
+  <rect x="680" y="156" width="820" height="60" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <rect x="700"  y="164" width="90" height="44" fill="#ede9fe" stroke="#7c3aed"/>
+  <rect x="790"  y="164" width="90" height="44" fill="#ede9fe" stroke="#7c3aed"/>
+  <rect x="880"  y="164" width="90" height="44" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono-s" x="745" y="192" text-anchor="middle">3</text>
+  <text class="t-mono-s" x="835" y="192" text-anchor="middle">4</text>
+  <text class="t-mono-s" x="925" y="192" text-anchor="middle">5</text>
+  <text class="t-mono-s" x="1010" y="192">……</text>
+  <rect x="1060" y="164" width="90" height="44" fill="#ede9fe" stroke="#7c3aed" stroke-width="3"/>
+  <text class="t-mono-s" x="1105" y="192" text-anchor="middle">42</text>
+  <text class="t-mono-s" x="1200" y="192">……</text>
+
+  <text class="t-small" x="680" y="240">地址的单位是「第几条记录」。</text>
+
+  <!-- runlist -->
+  <line x1="60" y1="280" x2="1560" y2="280" stroke="#e2e8f0"/>
+
+  <text class="t-mono" x="80" y="318">B. 指向「盘上的格子」</text>
+  <rect x="80" y="330" width="360" height="120" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
+  <text class="t-mono-s" x="96" y="354">记录 42</text>
+  <rect x="100" y="366" width="320" height="44" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="116" y="394">runlist = 2 段</text>
+
+  <path d="M 444 388 H 620" stroke="#2563eb" stroke-width="2.4" fill="none" marker-end="url(#ab)"/>
+  <text class="t-mono-s" x="448" y="378">指针</text>
+
+  <text class="t-mono-s" x="680" y="340">盘（卷）的格子</text>
+  <rect x="680" y="350" width="820" height="60" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <rect x="700"  y="358" width="120" height="44" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono-s" x="760" y="386" text-anchor="middle">900</text>
+  <rect x="820"  y="358" width="120" height="44" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono-s" x="880" y="386" text-anchor="middle">901</text>
+  <text class="t-mono-s" x="960" y="386">……</text>
+  <rect x="1300" y="358" width="120" height="44" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono-s" x="1360" y="386" text-anchor="middle">4000</text>
+
+  <text class="t-small" x="680" y="434">地址的单位是「卷上第几格」。</text>
+
+  <rect x="40" y="470" width="1520" height="110" rx="8" fill="#fefce8" stroke="#fde047"/>
+  <text class="t-mono" x="60" y="498">关键：这两个箭头指向的东西完全不同。</text>
+  <text class="t-small" x="60" y="524">A 的箭头落在「记录的数组」里，B 的箭头落在「格子的数组」里。两个数组各自从 0 编号，互不影响。</text>
+  <text class="t-small" x="60" y="548">所以在 NTFS 里看到「指向」，第一件事是问：它指的是第几条记录，还是第几格？</text>
+
+  <text class="t-take" x="40" y="622">一句话：记录引用指向记录，runlist 指向格子。没有第三种指向，两者不会混用。</text>
+</svg>
+
+<!-- ============================ 图 10 ============================ -->
+<svg viewBox="0 0 1600 700" role="img" aria-label="图10 记录引用的构成与用途">
+  <text class="t-fno" x="40" y="34">图 10</text>
+  <text class="t-ttl" x="90" y="34">记录引用长什么样，用在哪三处</text>
+  <text class="t-dep" x="40" y="62">新概念：记录引用 = <tspan class="hl">48 位记录号 + 16 位序列号</tspan>　｜　依赖：图 9 的 A 类箭头</text>
+
+  <text class="t-small" x="80" y="104">它就是一个 64 位整数，切成两半：</text>
+
+  <rect x="80"  y="116" width="1060" height="66" fill="#ede9fe" stroke="#7c3aed"/>
+  <rect x="1140" y="116" width="380" height="66" fill="#fce7f3" stroke="#be185d"/>
+  <text class="t-mono" x="610" y="146" text-anchor="middle">48 位　记录号</text>
+  <text class="t-mono" x="1330" y="146" text-anchor="middle">16 位　序列号</text>
+  <text class="t-mono-s" x="610" y="168" text-anchor="middle">去哪一条记录</text>
+  <text class="t-mono-s" x="1330" y="168" text-anchor="middle">那一条还是不是当年那个文件</text>
+
+  <text class="t-small" x="80" y="212">序列号的用途：记录会复用。文件删掉后，同一个记录号会被下一个文件占用，序列号同时加 1。</text>
+  <text class="t-small" x="80" y="234">所以「记录 42 号 + 序列 7」和「记录 42 号 + 序列 8」是两条不同的记录。</text>
+
+  <line x1="60" y1="258" x2="1560" y2="258" stroke="#e2e8f0"/>
+
+  <text class="t-zone" x="40" y="292">它出现在这三个地方：</text>
+
+  <!-- 1 -->
+  <rect x="60" y="306" width="270" height="64" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="195" y="332" text-anchor="middle">记录 42</text>
+  <text class="t-mono-s" x="195" y="352" text-anchor="middle">$FILE_NAME.parent</text>
+  <path d="M 334 338 H 470" stroke="#16a34a" stroke-width="2.2" fill="none" marker-end="url(#ag)"/>
+  <text class="t-mono-s" x="402" y="328" text-anchor="middle">指向</text>
+  <rect x="478" y="306" width="270" height="64" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono" x="613" y="332" text-anchor="middle">记录 5</text>
+  <text class="t-mono-s" x="613" y="352" text-anchor="middle">父目录</text>
+  <text class="t-small" x="780" y="330">名字里记录着「我挂在哪个目录下面」。</text>
+  <text class="t-small" x="780" y="352">这就是为什么 NTFS 里移动文件不用搬数据。</text>
+
+  <!-- 2 -->
+  <rect x="60" y="390" width="270" height="64" rx="6" fill="#faf5ff" stroke="#7c3aed"/>
+  <text class="t-mono" x="195" y="416" text-anchor="middle">扩展记录 88</text>
+  <text class="t-mono-s" x="195" y="436" text-anchor="middle">记录头的 base_reference</text>
+  <path d="M 334 422 H 470" stroke="#7c3aed" stroke-width="2.2" fill="none" stroke-dasharray="6 4" marker-end="url(#ap)"/>
+  <text class="t-mono-s" x="402" y="412" text-anchor="middle">指回</text>
+  <rect x="478" y="390" width="270" height="64" rx="6" fill="#faf5ff" stroke="#7c3aed"/>
+  <text class="t-mono" x="613" y="416" text-anchor="middle">记录 42</text>
+  <text class="t-mono-s" x="613" y="436" text-anchor="middle">它的 base 记录</text>
+  <text class="t-small" x="780" y="414">一条记录装不下时，属性会移到另几条记录里。</text>
+  <text class="t-small" x="780" y="436">搬走的记录用这个字段指回原来的那一条。</text>
+
+  <!-- 3 -->
+  <rect x="60" y="474" width="270" height="64" rx="6" fill="#fef3c7" stroke="#d97706"/>
+  <text class="t-mono" x="195" y="500" text-anchor="middle">$ATTRIBUTE_LIST 条目</text>
+  <text class="t-mono-s" x="195" y="520" text-anchor="middle">条目里的 file_reference</text>
+  <path d="M 334 506 H 470" stroke="#d97706" stroke-width="2.2" fill="none" marker-end="url(#ao)"/>
+  <text class="t-mono-s" x="402" y="496" text-anchor="middle">指向</text>
+  <rect x="478" y="474" width="270" height="64" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono" x="613" y="500" text-anchor="middle">记录 100</text>
+  <text class="t-mono-s" x="613" y="520" text-anchor="middle">某个属性所在的记录</text>
+  <text class="t-small" x="780" y="498">这是下一张图的内容：记录装不下时留下的属性清单。</text>
+
+  <text class="t-take" x="40" y="600">一句话：凡是跨记录的指向，都写成「记录号 + 序列号」，而且都画成这种箭头。</text>
+  <text class="t-small" x="40" y="628">它只能指向记录，不能指向格子。指向格子是 runlist 的事，见图 9 的 B。</text>
+</svg>
+
+<!-- ============================ 图 11 ============================ -->
+<svg viewBox="0 0 1600 800" role="img" aria-label="图11 目录页 ATTRIBUTE_LIST">
+  <text class="t-fno" x="40" y="34">图 11</text>
+  <text class="t-ttl" x="90" y="34">装不下时留下的属性清单：$ATTRIBUTE_LIST</text>
+  <text class="t-dep" x="40" y="62">新概念：一条属性记录别的属性在哪些记录里，每个条目是一条<tspan class="hl">记录引用</tspan>　｜　依赖：图 10</text>
+
+  <!-- base record -->
+  <rect x="60" y="96" width="360" height="360" rx="8" fill="#faf5ff" stroke="#7c3aed" stroke-dasharray="6 4"/>
+  <text class="t-mono-s" x="76" y="120">记录 42（base）</text>
+
+  <rect x="76" y="132" width="328" height="46" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono-s" x="240" y="160" text-anchor="middle">记录头（base_reference = 0）</text>
+
+  <rect x="76" y="186" width="328" height="46" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono-s" x="240" y="214" text-anchor="middle">$FILE_NAME "report.pdf"</text>
+
+  <rect x="76" y="240" width="328" height="46" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text class="t-mono-s" x="240" y="268" text-anchor="middle">$ATTRIBUTE_LIST　← 属性清单</text>
+
+  <rect x="76" y="294" width="328" height="46" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono-s" x="240" y="322" text-anchor="middle">$DATA（vcn 0..99）</text>
+
+  <rect x="76" y="348" width="328" height="46" fill="#ffffff" stroke="#94a3b8" stroke-dasharray="4 3"/>
+  <text class="t-mono-s" x="240" y="376" text-anchor="middle">结束标记</text>
+
+  <path d="M 406 262 H 500" stroke="#d97706" stroke-width="2.2" fill="none" marker-end="url(#ao)"/>
+
+  <!-- entries -->
+  <text class="t-small" x="510" y="132">属性清单的内容：一串条目</text>
+
+  <g>
+    <rect x="510" y="146" width="430" height="46" rx="5" fill="#ffffff" stroke="#16a34a"/>
+    <text class="t-mono-s" x="524" y="175">0x30　vcn 0　→ 记录 #42</text>
+
+    <rect x="510" y="200" width="430" height="46" rx="5" fill="#ffffff" stroke="#16a34a"/>
+    <text class="t-mono-s" x="524" y="229">0x30　vcn 0　→ 记录 #100</text>
+
+    <rect x="510" y="254" width="430" height="46" rx="5" fill="#ffffff" stroke="#16a34a"/>
+    <text class="t-mono-s" x="524" y="283">0x30　vcn 0　→ 记录 #101</text>
+
+    <rect x="510" y="308" width="430" height="46" rx="5" fill="#ffffff" stroke="#2563eb"/>
+    <text class="t-mono-s" x="524" y="337">0x80　vcn 0　　→ 记录 #42</text>
+
+    <rect x="510" y="362" width="430" height="46" rx="5" fill="#ffffff" stroke="#2563eb"/>
+    <text class="t-mono-s" x="524" y="391">0x80　vcn 100　→ 记录 #88</text>
+
+    <rect x="510" y="416" width="430" height="46" rx="5" fill="#ffffff" stroke="#2563eb"/>
+    <text class="t-mono-s" x="524" y="445">0x80　vcn 200　→ 记录 #89</text>
+  </g>
+
+  <!-- arrows to targets -->
+  <path d="M 944 222 H 1010 V 176 H 1076" stroke="#16a34a" stroke-width="1.8" fill="none" marker-end="url(#ag)"/>
+  <path d="M 944 276 H 1010 V 262 H 1076" stroke="#16a34a" stroke-width="1.8" fill="none" marker-end="url(#ag)"/>
+  <path d="M 944 384 H 1010 V 348 H 1076" stroke="#2563eb" stroke-width="1.8" fill="none" marker-end="url(#ab)"/>
+  <path d="M 944 438 H 1010 V 434 H 1076" stroke="#2563eb" stroke-width="1.8" fill="none" marker-end="url(#ab)"/>
+
+  <!-- targets -->
+  <rect x="1080" y="146" width="440" height="60" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono" x="1100" y="172">记录 100（扩展）</text>
+  <text class="t-mono-s" x="1100" y="192">里面是另一个 $FILE_NAME</text>
+
+  <rect x="1080" y="232" width="440" height="60" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono" x="1100" y="258">记录 101（扩展）</text>
+  <text class="t-mono-s" x="1100" y="278">又一个 $FILE_NAME</text>
+
+  <rect x="1080" y="318" width="440" height="60" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono" x="1100" y="344">记录 88（扩展）</text>
+  <text class="t-mono-s" x="1100" y="364">$DATA 的后半段（vcn 100..）</text>
+
+  <rect x="1080" y="404" width="440" height="60" rx="6" fill="#ede9fe" stroke="#7c3aed"/>
+  <text class="t-mono" x="1100" y="430">记录 89（扩展）</text>
+  <text class="t-mono-s" x="1100" y="450">$DATA 的再后半段（vcn 200..）</text>
+
+  <rect x="40" y="486" width="1520" height="150" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-mono" x="60" y="514">条目里的类型码，决定了怎么用这些记录：</text>
+  <text class="t-small" x="60" y="542">0x30（名字）：三个名字之间没有先后，全部收下即可。</text>
+  <text class="t-small" x="60" y="566">0x80（数据）：三段的 vcn 是 0 / 100 / 200，<tspan class="hl">必须按 vcn 排序再拼</tspan>，否则拼出来的内容是乱的。</text>
+  <text class="t-small" x="60" y="590">为什么要排序：条目在记录里的顺序，和它们在文件里的顺序没有保证。</text>
+  <text class="t-small" x="60" y="614">另外：条目指向的 #42 就是它自己。清单是完整的，不只列出移走的那几条。</text>
+
+  <text class="t-take" x="40" y="700">一句话：base 记录、属性清单和若干扩展记录合起来，才是一个文件。</text>
+  <text class="t-small" x="40" y="728">所以只读 base 记录，会漏掉这些扩展记录里的名字和数据段。</text>
+
+  <text class="t-small" x="40" y="770">（本页底色：紫 = 记录，绿 = 名字属性，蓝 = 数据属性，橙 = 属性清单，灰 = 盘上的格子。）</text>
+</svg>
+
+</div>
+</body>
+</html>
