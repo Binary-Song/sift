@@ -2,67 +2,36 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>从零理解 NTFS：簇、VCN、LCN、runlist、记录、属性、引用</title>
 <style>
   :root {
-    color-scheme: light;
-    --page: #eef2f7;
-    --card: #ffffff;
-    --card-line: #cbd5e1;
-    --shadow: 0 8px 28px rgba(15, 23, 42, .08);
+    color-scheme: dark;
+    --page: #0a1220;
+    --card: #101a2b;
+    --card-line: #26344a;
+    --shadow: 0 8px 28px rgba(0, 0, 0, .45);
 
-    --ink-strong: #0f172a;
-    --ink: #1e293b;
-    --ink-soft: #475569;
-    --ink-mute: #64748b;
-    --ink-faint: #94a3b8;
+    --ink-strong: #f1f5f9;
+    --ink: #dce5f1;
+    --ink-soft: #c2cddd;
+    --ink-mute: #93a3b8;
+    --ink-faint: #6b7c93;
 
-    --cell: #e2e8f0;
-    --cell-line: #64748b;
-    --rail: #eef2f7;
-    --panel: #f8fafc;
-    --panel-line: #cbd5e1;
-    --block: #f1f5f9;
-    --surface: #ffffff;
-    --dash: #94a3b8;
+    --cell: #1c2a3d;
+    --cell-line: #8296ae;
+    --rail: #16202f;
+    --panel: #16202f;
+    --panel-line: #2b3a50;
+    --block: #1b2738;
+    --surface: #16202f;
+    --dash: #6b7c93;
 
-    --green-bg: #dcfce7;  --green: #16a34a;
-    --blue-bg: #dbeafe;   --blue: #2563eb;
-    --purple-bg: #ede9fe; --purple: #7c3aed;
-    --amber-bg: #fef3c7;  --amber: #d97706;
-    --pink-bg: #fce7f3;   --pink: #be185d;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root {
-      color-scheme: dark;
-      --page: #0a1220;
-      --card: #101a2b;
-      --card-line: #26344a;
-      --shadow: 0 8px 28px rgba(0, 0, 0, .45);
-
-      --ink-strong: #f1f5f9;
-      --ink: #dce5f1;
-      --ink-soft: #c2cddd;
-      --ink-mute: #93a3b8;
-      --ink-faint: #6b7c93;
-
-      --cell: #1c2a3d;
-      --cell-line: #8296ae;
-      --rail: #16202f;
-      --panel: #16202f;
-      --panel-line: #2b3a50;
-      --block: #1b2738;
-      --surface: #16202f;
-      --dash: #6b7c93;
-
-      --green-bg: #10291f;  --green: #4ade80;
-      --blue-bg: #12233b;   --blue: #60a5fa;
-      --purple-bg: #211c3a; --purple: #a78bfa;
-      --amber-bg: #33260f;  --amber: #fbbf24;
-      --pink-bg: #3a1526;   --pink: #f472b6;
-    }
+    --green-bg: #10291f;  --green: #4ade80;
+    --blue-bg: #12233b;   --blue: #60a5fa;
+    --purple-bg: #211c3a; --purple: #a78bfa;
+    --amber-bg: #33260f;  --amber: #fbbf24;
+    --pink-bg: #3a1526;   --pink: #f472b6;
   }
 
   html, body {
@@ -97,8 +66,7 @@
   .legend  { font-size: 12px; fill: var(--ink-soft); }
 
   /* SVG colours are written as presentation attributes, which any CSS rule
-     overrides. Mapping them to variables is what makes one palette switch
-     re-theme every figure without touching the drawing code. */
+     overrides. Mapping them to variables keeps one palette in one place. */
   [fill="#ffffff"]  { fill: var(--surface); }
   [fill="#f8fafc"]  { fill: var(--panel); }
   [fill="#eef2f7"]  { fill: var(--rail); }
