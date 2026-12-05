@@ -324,7 +324,7 @@
 <!-- ============================ 图 5 ============================ -->
 <svg viewBox="0 0 1600 800" role="img" aria-label="图5 runlist 的字节编码">
   <text class="t-fno" x="40" y="34">图 5</text>
-  <text class="t-ttl" x="90" y="34">第一个字节决定后面每个字段有多宽</text>
+  <text class="t-ttl" x="90" y="34">runlist 里每一段开头的字节，说明后面两个字段各占几字节</text>
   <text class="t-dep" x="40" y="62">新概念：每段的编码 = 说明字节 + 长度 + 偏移（相对上一段，可正可负）　｜　依赖：图 4 的表</text>
 
   <!-- inline legend -->
@@ -334,7 +334,7 @@
   <text class="t-mono-s" x="1296" y="58">偏移</text>
 
   <!-- ================= segment 1 ================= -->
-  <text class="t-mono-s" x="40" y="106">段 1　第一个字节</text>
+  <text class="t-mono-s" x="40" y="106">runlist 段 1</text>
 
   <!-- bits of 0x21 -->
   <g>
@@ -360,6 +360,7 @@
     <text class="t-mono-s" x="242" y="178" text-anchor="middle">1</text>
 
     <text class="t-mono" x="60" y="200">0x21</text>
+    <text class="t-mono-s" x="102" y="200">说明字节</text>
   </g>
 
   <!-- fields, widths to scale: 1 byte = 120 px -->
@@ -379,7 +380,7 @@
   <text class="t-mono" x="940" y="186">LCN 5000</text>
 
   <!-- ================= segment 2 ================= -->
-  <text class="t-mono-s" x="40" y="306">段 2　同一个文件</text>
+  <text class="t-mono-s" x="40" y="306">runlist 段 2</text>
 
   <g>
     <rect x="60"  y="318" width="28" height="40" fill="#fef3c7" stroke="#d97706"/>
@@ -404,6 +405,7 @@
     <text class="t-mono-s" x="242" y="378" text-anchor="middle">1</text>
 
     <text class="t-mono" x="60" y="400">0x11</text>
+    <text class="t-mono-s" x="102" y="400">说明字节</text>
   </g>
 
   <rect x="380" y="318" width="120" height="80" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
