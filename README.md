@@ -19,10 +19,11 @@ created under `crates/` to join the build.
 
 ## Docs
 
-- [`docs/ntfs-attribute-list.html`](docs/ntfs-attribute-list.html) — three
-  diagrams in one page: how `$ATTRIBUTE_LIST` points at extension records; the
-  variant where the list is itself non-resident and forces a full-table scan; and
-  the three address spaces (record references, VCN, LCN).
+- [`docs/ntfs-attribute-list.html`](docs/ntfs-attribute-list.html) — five
+  figures in one page: how `$ATTRIBUTE_LIST` points at extension records; the
+  non-resident variant that forces a full-table scan; the three address spaces
+  (record references, VCN, LCN); the field layout of every attribute; and a
+  byte-by-byte decode of a runlist into an LCN range.
 
 ## Development
 

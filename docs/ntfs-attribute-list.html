@@ -43,7 +43,8 @@
   .t-step    { font-size: 12.5px; fill: #334155; }
   .t-cost    { font-size: 12.5px; fill: #b45309; font-weight: 600; }
   .t-good    { font-size: 12.5px; fill: #15803d; font-weight: 600; }
-  .t-warn    { font-size: 12px; font-weight: 600; fill: #dc2626; }</style>
+  .t-warn    { font-size: 12px; font-weight: 600; fill: #dc2626; }  .t-head    { font-size: 12px; font-weight: 700; fill: #1e293b; }
+  .t-big     { font-family: Consolas, "Cascadia Mono", monospace; font-size: 20px; font-weight: 700; fill: #1e293b; }</style>
 </head>
 <body>
 <div class="sheet">
@@ -472,6 +473,368 @@
   <text class="t-caption" x="840" y="784">偏移是相对上一个 run 的有符号增量，所以要累加</text>
 
   <text class="t-small" x="40" y="836">代码里各一个类型：记录引用 → entry.header.base_reference / file_name.parent；runlist → Run { vcn, lcn, clusters }。</text>
+
+</svg>
+<div style="height:1px;background:#e2e8f0;margin:20px 24px;"></div>
+<svg viewBox="0 0 1600 930" role="img" aria-label="属性内部字段">
+
+  <text class="t-title" x="40" y="44">每个属性里有什么</text>
+  <text class="t-sub"   x="40" y="68">所有属性共用一个 16 字节的头，之后分叉：常驻把「值」直接接在后面，非驻留把「值」放到簇里、这里只留地图。方框里的数字是该字段占的字节数。</text>
+
+  <!-- ============ ① 属性头 ============ -->
+  <text class="t-zone" x="40" y="108">① 属性头：16 字节，所有类型都一样</text>
+
+  <g>
+    <rect x="60"   y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="271"  y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="482"  y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="693"  y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="904"  y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="1115" y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+    <rect x="1326" y="124" width="211" height="64" fill="#e2e8f0" stroke="#64748b"/>
+
+    <text class="t-mono" x="165" y="150" text-anchor="middle">type</text>
+    <text class="t-mono-s" x="165" y="170" text-anchor="middle">4 B　哪个属性</text>
+
+    <text class="t-mono" x="376" y="150" text-anchor="middle">length</text>
+    <text class="t-mono-s" x="376" y="170" text-anchor="middle">4 B　本属性总长</text>
+
+    <text class="t-mono" x="587" y="150" text-anchor="middle">non_resident</text>
+    <text class="t-mono-s" x="587" y="170" text-anchor="middle">1 B　0 / 1</text>
+
+    <text class="t-mono" x="798" y="150" text-anchor="middle">name_len</text>
+    <text class="t-mono-s" x="798" y="170" text-anchor="middle">1 B　流名长度</text>
+
+    <text class="t-mono" x="1009" y="150" text-anchor="middle">name_off</text>
+    <text class="t-mono-s" x="1009" y="170" text-anchor="middle">2 B　流名位置</text>
+
+    <text class="t-mono" x="1220" y="150" text-anchor="middle">flags</text>
+    <text class="t-mono-s" x="1220" y="170" text-anchor="middle">2 B　压缩/加密/稀疏</text>
+
+    <text class="t-mono" x="1431" y="150" text-anchor="middle">attr_id</text>
+    <text class="t-mono-s" x="1431" y="170" text-anchor="middle">2 B　同类型里第几个</text>
+  </g>
+
+  <!-- fork -->
+  <path d="M 800 188 V 204" stroke="#475569" stroke-width="1.6" fill="none"/>
+  <path d="M 400 204 H 1180" stroke="#475569" stroke-width="1.6" fill="none"/>
+  <path d="M 400 204 V 222" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a4)"/>
+  <path d="M 1180 204 V 222" stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a4)"/>
+  <defs>
+    <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+            orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker>
+  </defs>
+
+  <!-- resident -->
+  <rect x="60" y="226" width="730" height="112" rx="8" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-head" x="76" y="248">常驻 resident　值直接跟在头后面</text>
+
+  <rect x="76" y="258" width="172" height="60" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono" x="162" y="280" text-anchor="middle">value_len</text>
+  <text class="t-mono-s" x="162" y="300" text-anchor="middle">4 B</text>
+
+  <rect x="248" y="258" width="172" height="60" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono" x="334" y="280" text-anchor="middle">value_off</text>
+  <text class="t-mono-s" x="334" y="300" text-anchor="middle">2 B</text>
+
+  <rect x="420" y="258" width="172" height="60" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono" x="506" y="280" text-anchor="middle">indexed</text>
+  <text class="t-mono-s" x="506" y="300" text-anchor="middle">1 B</text>
+
+  <rect x="592" y="258" width="182" height="60" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono" x="683" y="280" text-anchor="middle">pad</text>
+  <text class="t-mono-s" x="683" y="300" text-anchor="middle">1 B</text>
+
+  <!-- non-resident -->
+  <rect x="810" y="226" width="730" height="112" rx="8" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-head" x="826" y="248">非驻留 non-resident　值在簇里，这里放「地图」</text>
+
+  <rect x="826" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="870" y="282" text-anchor="middle">vcn_first</text>
+  <text class="t-mono-s" x="870" y="300" text-anchor="middle">8 B</text>
+
+  <rect x="914" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="958" y="282" text-anchor="middle">vcn_last</text>
+  <text class="t-mono-s" x="958" y="300" text-anchor="middle">8 B</text>
+
+  <rect x="1002" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="1046" y="282" text-anchor="middle">run_off</text>
+  <text class="t-mono-s" x="1046" y="300" text-anchor="middle">2 B</text>
+
+  <rect x="1090" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="1134" y="282" text-anchor="middle">comp</text>
+  <text class="t-mono-s" x="1134" y="300" text-anchor="middle">2 B</text>
+
+  <rect x="1178" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="1222" y="282" text-anchor="middle">pad</text>
+  <text class="t-mono-s" x="1222" y="300" text-anchor="middle">4 B</text>
+
+  <rect x="1266" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="1310" y="282" text-anchor="middle">allocated</text>
+  <text class="t-mono-s" x="1310" y="300" text-anchor="middle">8 B</text>
+
+  <rect x="1354" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="1398" y="282" text-anchor="middle">real</text>
+  <text class="t-mono-s" x="1398" y="300" text-anchor="middle">8 B</text>
+
+  <rect x="1442" y="258" width="88" height="60" fill="#ffffff" stroke="#2563eb"/>
+  <text class="t-mono" x="1486" y="282" text-anchor="middle">initialized</text>
+  <text class="t-mono-s" x="1486" y="300" text-anchor="middle">8 B</text>
+
+  <!-- ============ ② 值的字段 ============ -->
+  <text class="t-zone" x="40" y="378">② 值的内部字段（按字节顺序，从左到右）</text>
+
+  <!-- $STANDARD_INFORMATION -->
+  <text class="t-mono" x="60" y="404">$STANDARD_INFORMATION　type 0x10　共 72 字节</text>
+  <g>
+    <rect x="60"   y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="183"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="306"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="429"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="552"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="675"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="798"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="921"  y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="1044" y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="1167" y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="1290" y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+    <rect x="1413" y="414" width="123" height="58" fill="#f1f5f9" stroke="#94a3b8"/>
+
+    <text class="t-mono"   x="121" y="438" text-anchor="middle">created</text>
+    <text class="t-mono-s" x="121" y="458" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="244" y="438" text-anchor="middle">modified</text>
+    <text class="t-mono-s" x="244" y="458" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="367" y="438" text-anchor="middle">mft_modified</text>
+    <text class="t-mono-s" x="367" y="458" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="490" y="438" text-anchor="middle">accessed</text>
+    <text class="t-mono-s" x="490" y="458" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="613" y="438" text-anchor="middle">file_flags</text>
+    <text class="t-mono-s" x="613" y="458" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="736" y="438" text-anchor="middle">max_version</text>
+    <text class="t-mono-s" x="736" y="458" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="859" y="438" text-anchor="middle">version</text>
+    <text class="t-mono-s" x="859" y="458" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="982" y="438" text-anchor="middle">class_id</text>
+    <text class="t-mono-s" x="982" y="458" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="1105" y="438" text-anchor="middle">owner_id</text>
+    <text class="t-mono-s" x="1105" y="458" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="1228" y="438" text-anchor="middle">security_id</text>
+    <text class="t-mono-s" x="1228" y="458" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="1351" y="438" text-anchor="middle">quota</text>
+    <text class="t-mono-s" x="1351" y="458" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="1474" y="438" text-anchor="middle">usn</text>
+    <text class="t-mono-s" x="1474" y="458" text-anchor="middle">8 B</text>
+  </g>
+
+  <!-- $FILE_NAME -->
+  <text class="t-mono" x="60" y="502">$FILE_NAME　type 0x30　固定 66 字节 + 名字（UTF-16）</text>
+  <g>
+    <rect x="60"   y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="183"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="306"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="429"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="552"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="675"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="798"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="921"  y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="1044" y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="1167" y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="1290" y="512" width="123" height="58" fill="#dcfce7" stroke="#16a34a"/>
+    <rect x="1413" y="512" width="123" height="58" fill="#ffffff" stroke="#16a34a" stroke-dasharray="4 3"/>
+
+    <text class="t-mono"   x="121" y="536" text-anchor="middle">parent</text>
+    <text class="t-mono-s" x="121" y="556" text-anchor="middle">8 B　父目录</text>
+    <text class="t-mono"   x="244" y="536" text-anchor="middle">created</text>
+    <text class="t-mono-s" x="244" y="556" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="367" y="536" text-anchor="middle">modified</text>
+    <text class="t-mono-s" x="367" y="556" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="490" y="536" text-anchor="middle">mft_modified</text>
+    <text class="t-mono-s" x="490" y="556" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="613" y="536" text-anchor="middle">accessed</text>
+    <text class="t-mono-s" x="613" y="556" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="736" y="536" text-anchor="middle">allocated</text>
+    <text class="t-mono-s" x="736" y="556" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="859" y="536" text-anchor="middle">real</text>
+    <text class="t-mono-s" x="859" y="556" text-anchor="middle">8 B</text>
+    <text class="t-mono"   x="982" y="536" text-anchor="middle">flags</text>
+    <text class="t-mono-s" x="982" y="556" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="1105" y="536" text-anchor="middle">reparse</text>
+    <text class="t-mono-s" x="1105" y="556" text-anchor="middle">4 B</text>
+    <text class="t-mono"   x="1228" y="536" text-anchor="middle">name_len</text>
+    <text class="t-mono-s" x="1228" y="556" text-anchor="middle">1 B</text>
+    <text class="t-mono"   x="1351" y="536" text-anchor="middle">namespace</text>
+    <text class="t-mono-s" x="1351" y="556" text-anchor="middle">1 B</text>
+    <text class="t-mono"   x="1474" y="536" text-anchor="middle">name</text>
+    <text class="t-mono-s" x="1474" y="556" text-anchor="middle">2 × n B</text>
+  </g>
+
+  <!-- $ATTRIBUTE_LIST entry -->
+  <text class="t-mono" x="60" y="602">$ATTRIBUTE_LIST 的内容：一串条目，每条固定 26 字节 + 名字</text>
+  <g>
+    <rect x="60"   y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="245"  y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="430"  y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="615"  y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="800"  y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="985"  y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="1170" y="612" width="185" height="58" fill="#fef3c7" stroke="#d97706"/>
+    <rect x="1355" y="612" width="181" height="58" fill="#ffffff" stroke="#d97706" stroke-dasharray="4 3"/>
+
+    <text class="t-mono"   x="152" y="636" text-anchor="middle">type</text>
+    <text class="t-mono-s" x="152" y="656" text-anchor="middle">4 B　哪类属性</text>
+    <text class="t-mono"   x="337" y="636" text-anchor="middle">record_length</text>
+    <text class="t-mono-s" x="337" y="656" text-anchor="middle">2 B　本条长度</text>
+    <text class="t-mono"   x="522" y="636" text-anchor="middle">name_len</text>
+    <text class="t-mono-s" x="522" y="656" text-anchor="middle">1 B</text>
+    <text class="t-mono"   x="707" y="636" text-anchor="middle">name_off</text>
+    <text class="t-mono-s" x="707" y="656" text-anchor="middle">1 B</text>
+    <text class="t-mono"   x="892" y="636" text-anchor="middle">lowest_vcn</text>
+    <text class="t-mono-s" x="892" y="656" text-anchor="middle">8 B　流的第几簇</text>
+    <text class="t-mono"   x="1077" y="636" text-anchor="middle">file_reference</text>
+    <text class="t-mono-s" x="1077" y="656" text-anchor="middle">8 B　记录号+序列号</text>
+    <text class="t-mono"   x="1262" y="636" text-anchor="middle">attribute_id</text>
+    <text class="t-mono-s" x="1262" y="656" text-anchor="middle">2 B　第几个实例</text>
+    <text class="t-mono"   x="1445" y="636" text-anchor="middle">name</text>
+    <text class="t-mono-s" x="1445" y="656" text-anchor="middle">2 × n B</text>
+  </g>
+
+  <!-- $DATA -->
+  <text class="t-mono" x="60" y="702">$DATA　type 0x80</text>
+
+  <rect x="60" y="712" width="700" height="56" rx="6" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono" x="80" y="736">常驻时：</text>
+  <text class="t-small" x="152" y="736">值 = value_len 字节，文件内容原样躺在这里</text>
+  <text class="t-mono-s" x="80" y="756">小文件（约 700 B 以内）走这条路</text>
+
+  <rect x="780" y="712" width="756" height="56" rx="6" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="800" y="736">非常驻时：</text>
+  <text class="t-small" x="884" y="736">非驻留头（上面的 8 个字段）+ runlist（变长）</text>
+  <text class="t-mono-s" x="800" y="756">没有「内容」，只有「地图」—— 见下方第二张图</text>
+
+  <text class="t-small" x="60" y="806">注意：name_len / namespace 是按字符计，名字本身是 UTF-16（每字符 2 字节）；所有字段按 8 字节对齐。</text>
+
+  <!-- footer -->
+  <line x1="40" y1="836" x2="1560" y2="836" stroke="#e2e8f0"/>
+  <text class="t-small" x="40" y="860">对应代码：FileRecord 只取其中一部分 —— name/namespace、parent、4 个时间戳、real/initialized、sparse 标志、runlist；其余字段目前没有解析。</text>
+
+</svg>
+<div style="height:1px;background:#e2e8f0;margin:20px 24px;"></div>
+<svg viewBox="0 0 1600 880" role="img" aria-label="runlist 字节如何解码成 LCN 区间">
+  <defs>
+    <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8"
+            orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker>
+    <marker id="b5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8"
+            orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/></marker>
+  </defs>
+
+  <text class="t-title" x="40" y="44">「runlist → LCN 5000 · 4 簇」是什么意思</text>
+  <text class="t-sub"   x="40" y="68">它不是一个字段，而是一段字节<tspan font-weight="700">解码之后</tspan>的结论：这段数据在卷上从第 5000 簇开始，连续 4 簇。</text>
+
+  <!-- ① 全貌 -->
+  <text class="t-zone" x="40" y="108">① 它在属性里长这样</text>
+
+  <rect x="60" y="122" width="620" height="86" rx="8" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-head" x="78" y="146">属性里真实存的 5 个字节</text>
+  <text class="t-big"  x="78" y="186">21　04　88　13　00</text>
+
+  <path d="M 700 165 H 760" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#b5)"/>
+
+  <rect x="772" y="122" width="768" height="86" rx="8" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-head" x="790" y="146">读出来的结论（也就是那句话）</text>
+  <text class="t-big"  x="790" y="186">起点 LCN 5000　长度 4 簇</text>
+
+  <!-- ② 逐字节 -->
+  <text class="t-zone" x="40" y="248">② 每个字节干什么</text>
+
+  <rect x="80"  y="264" width="120" height="64" rx="5" fill="#e2e8f0" stroke="#64748b"/>
+  <text class="t-mono" x="140" y="302" text-anchor="middle">21</text>
+  <rect x="210" y="264" width="120" height="64" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="270" y="302" text-anchor="middle">04</text>
+  <rect x="340" y="264" width="120" height="64" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="400" y="302" text-anchor="middle">88</text>
+  <rect x="470" y="264" width="120" height="64" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="530" y="302" text-anchor="middle">13</text>
+  <rect x="600" y="264" width="120" height="64" rx="5" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text class="t-mono" x="660" y="302" text-anchor="middle">00</text>
+
+  <text class="t-mono-s" x="140" y="348" text-anchor="middle">「说明书」</text>
+  <text class="t-mono-s" x="140" y="366" text-anchor="middle">低 4 位 = 1</text>
+  <text class="t-mono-s" x="140" y="384" text-anchor="middle">高 4 位 = 2</text>
+
+  <text class="t-mono-s" x="270" y="348" text-anchor="middle">长度</text>
+  <text class="t-mono-s" x="270" y="366" text-anchor="middle">= 4 簇</text>
+
+  <text class="t-mono-s" x="400" y="348" text-anchor="middle">偏移低字节</text>
+  <text class="t-mono-s" x="530" y="348" text-anchor="middle">偏移高字节</text>
+  <text class="t-mono-s" x="465" y="384" text-anchor="middle">小端拼起来 = 0x1388 = 5000</text>
+
+  <text class="t-mono-s" x="660" y="348" text-anchor="middle">终止</text>
+  <text class="t-mono-s" x="660" y="366" text-anchor="middle">后面没有了</text>
+
+  <!-- 解码说明面板 -->
+  <rect x="800" y="248" width="740" height="190" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-head" x="820" y="274">0x21 这一个字节，决定后面怎么读</text>
+
+  <text class="t-mono" x="820" y="302">0x21 = 0010 0001</text>
+  <text class="t-mono" x="820" y="326">　　　　 ^^^^ = 2 → 偏移占 2 个字节</text>
+  <text class="t-mono" x="820" y="350">　　　　　　 ^^^^ = 1 → 长度占 1 个字节</text>
+
+  <text class="t-small" x="820" y="380">所以：1 字节长度 + 2 字节偏移 = 这条 run 只占 3 个字节。</text>
+  <text class="t-small" x="820" y="402">换个文件可能写成 0x11（各占 1 字节）或 0x31（各占 3 字节），</text>
+  <text class="t-small" x="820" y="422">全看数值多大 —— 这就是 runlist 变长的原因。</text>
+
+  <!-- ③ 落到盘上 -->
+  <text class="t-zone" x="40" y="486">③ 落到盘上是什么位置</text>
+
+  <rect x="80" y="500" width="1440" height="52" rx="6" fill="#eef2f7" stroke="#cbd5e1"/>
+  <rect x="988" y="500" width="120" height="52" rx="6" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text class="t-mono-s" x="1048" y="532" text-anchor="middle">LCN 5000..5003</text>
+  <text class="t-mono-s" x="80" y="532">簇 0</text>
+  <text class="t-mono-s" x="1470" y="532" text-anchor="end">卷末</text>
+
+  <path d="M 1048 552 V 578" stroke="#16a34a" stroke-width="1.6" fill="none" marker-end="url(#a5)"/>
+
+  <rect x="801"  y="580" width="120" height="48" rx="5" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono-s" x="861" y="610" text-anchor="middle">簇 5000</text>
+  <rect x="926"  y="580" width="120" height="48" rx="5" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono-s" x="986" y="610" text-anchor="middle">簇 5001</text>
+  <rect x="1051" y="580" width="120" height="48" rx="5" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono-s" x="1111" y="610" text-anchor="middle">簇 5002</text>
+  <rect x="1176" y="580" width="120" height="48" rx="5" fill="#ffffff" stroke="#16a34a"/>
+  <text class="t-mono-s" x="1236" y="610" text-anchor="middle">簇 5003</text>
+
+  <text class="t-mono" x="80" y="600">卷字节偏移 = 5000 × 4096 = 20,480,000</text>
+  <text class="t-mono" x="80" y="624">长度　　　 = 4 × 4096 = 16,384 字节 = 16 KiB</text>
+
+  <!-- ④ 负增量 -->
+  <text class="t-zone" x="40" y="700">④ 有第二段时，偏移是「相对上一段」的，而且可以是负数</text>
+
+  <rect x="80" y="714" width="470" height="72" rx="8" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono" x="98" y="742">21 04 88 13　<tspan font-weight="700" fill="#2563eb">11 02 F8</tspan>　00</text>
+  <text class="t-mono-s" x="98" y="768">第一段（高亮是第二段）：长度 2，偏移 0xF8</text>
+
+  <text class="t-mono-s" x="98" y="806">0xF8 按有符号解释 = −8</text>
+  <text class="t-mono-s" x="98" y="824">5000 + (−8) = 4992</text>
+
+  <path d="M 566 750 H 620" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#b5)"/>
+
+  <rect x="632" y="714" width="908" height="110" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text class="t-head" x="652" y="740">第二段落在第一段的<tspan font-weight="700">前面</tspan></text>
+  <text class="t-mono" x="652" y="766">第二段：偏移 −8　→　绝对 LCN 4992（5000 − 8）　长度 2 簇</text>
+
+  <rect x="652" y="782" width="860" height="30" rx="4" fill="#eef2f7" stroke="#cbd5e1"/>
+  <rect x="652" y="782" width="120" height="30" rx="4" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono-s" x="712" y="802" text-anchor="middle">4990..4991</text>
+  <rect x="772" y="782" width="120" height="30" rx="4" fill="#dbeafe" stroke="#2563eb"/>
+  <text class="t-mono-s" x="832" y="802" text-anchor="middle">4992..4993</text>
+  <rect x="892" y="782" width="120" height="30" rx="4" fill="#dcfce7" stroke="#16a34a"/>
+  <text class="t-mono-s" x="952" y="802" text-anchor="middle">5000..5003</text>
+
+  <text class="t-small" x="652" y="842">run 里存的是相对增量 −8，不是绝对地址 4992 —— 所以解码时必须累加上一段的起点，不能当成绝对位置直接用。</text>
+
+  <!-- footer -->
+  <line x1="40" y1="856" x2="1560" y2="856" stroke="#e2e8f0"/>
+  <text class="t-small" x="40" y="876">代码：runs_with_base 里那段循环做的就是这件事 —— 长度累加 VCN，偏移累加 LCN（有符号），skip 掉稀疏 run。</text>
 
 </svg>
 </div>
