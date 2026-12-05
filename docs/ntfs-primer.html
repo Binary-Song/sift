@@ -2,34 +2,136 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>从零理解 NTFS：簇、VCN、LCN、runlist、记录、属性、引用</title>
 <style>
+  :root {
+    color-scheme: light;
+    --page: #eef2f7;
+    --card: #ffffff;
+    --card-line: #cbd5e1;
+    --shadow: 0 8px 28px rgba(15, 23, 42, .08);
+
+    --ink-strong: #0f172a;
+    --ink: #1e293b;
+    --ink-soft: #475569;
+    --ink-mute: #64748b;
+    --ink-faint: #94a3b8;
+
+    --cell: #e2e8f0;
+    --cell-line: #64748b;
+    --rail: #eef2f7;
+    --panel: #f8fafc;
+    --panel-line: #cbd5e1;
+    --block: #f1f5f9;
+    --surface: #ffffff;
+    --dash: #94a3b8;
+
+    --green-bg: #dcfce7;  --green: #16a34a;
+    --blue-bg: #dbeafe;   --blue: #2563eb;
+    --purple-bg: #ede9fe; --purple: #7c3aed;
+    --amber-bg: #fef3c7;  --amber: #d97706;
+    --pink-bg: #fce7f3;   --pink: #be185d;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0a1220;
+      --card: #101a2b;
+      --card-line: #26344a;
+      --shadow: 0 8px 28px rgba(0, 0, 0, .45);
+
+      --ink-strong: #f1f5f9;
+      --ink: #dce5f1;
+      --ink-soft: #c2cddd;
+      --ink-mute: #93a3b8;
+      --ink-faint: #6b7c93;
+
+      --cell: #1c2a3d;
+      --cell-line: #8296ae;
+      --rail: #16202f;
+      --panel: #16202f;
+      --panel-line: #2b3a50;
+      --block: #1b2738;
+      --surface: #16202f;
+      --dash: #6b7c93;
+
+      --green-bg: #10291f;  --green: #4ade80;
+      --blue-bg: #12233b;   --blue: #60a5fa;
+      --purple-bg: #211c3a; --purple: #a78bfa;
+      --amber-bg: #33260f;  --amber: #fbbf24;
+      --pink-bg: #3a1526;   --pink: #f472b6;
+    }
+  }
+
   html, body {
-    margin: 0; padding: 24px; background: #eef2f7;
+    margin: 0; padding: 24px;
+    background: var(--page);
     font-family: "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
-    color: #1e293b;
+    color: var(--ink);
   }
   .sheet {
-    max-width: 1640px; margin: 0 auto; background: #fff;
-    border: 1px solid #cbd5e1; border-radius: 14px; padding: 8px;
-    box-shadow: 0 8px 28px rgba(15, 23, 42, .08);
+    max-width: 1640px; margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--card-line);
+    border-radius: 14px; padding: 8px;
+    box-shadow: var(--shadow);
   }
   svg { display: block; width: 100%; height: auto; }
-  .t-title { font-size: 24px; font-weight: 700; fill: #0f172a; }
-  .t-sub   { font-size: 13.5px; fill: #64748b; }
-  .t-fno   { font-size: 12px; font-weight: 700; fill: #94a3b8; letter-spacing: .12em; }
-  .t-ttl   { font-size: 19px; font-weight: 700; fill: #0f172a; }
-  .t-dep   { font-size: 12.5px; fill: #64748b; }
-  .t-zone  { font-size: 12.5px; font-weight: 700; fill: #475569; letter-spacing: .04em; }
-  .t-mono  { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; fill: #1e293b; }
-  .t-mono-s{ font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; fill: #64748b; }
-  .t-small { font-size: 12px; fill: #475569; }
-  .t-head  { font-size: 13px; font-weight: 700; fill: #1e293b; }
-  .t-big   { font-family: Consolas, "Cascadia Mono", monospace; font-size: 20px; font-weight: 700; fill: #1e293b; }
-  .t-take  { font-size: 13.5px; font-weight: 600; fill: #0f172a; }
-  .hl      { font-weight: 700; fill: #0f172a; }
-  .legend  { font-size: 12px; fill: #475569; }
-  .sep     { height: 1px; background: #e2e8f0; margin: 26px 24px; border: 0; }
+  .sep { height: 1px; background: var(--card-line); margin: 26px 24px; border: 0; }
+
+  .t-title { font-size: 24px; font-weight: 700; fill: var(--ink-strong); }
+  .t-sub   { font-size: 13.5px; fill: var(--ink-mute); }
+  .t-fno   { font-size: 12px; font-weight: 700; fill: var(--ink-faint); letter-spacing: .12em; }
+  .t-ttl   { font-size: 19px; font-weight: 700; fill: var(--ink-strong); }
+  .t-dep   { font-size: 12.5px; fill: var(--ink-mute); }
+  .t-zone  { font-size: 12.5px; font-weight: 700; fill: var(--ink-soft); letter-spacing: .04em; }
+  .t-mono  { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; fill: var(--ink); }
+  .t-mono-s{ font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; fill: var(--ink-mute); }
+  .t-small { font-size: 12px; fill: var(--ink-soft); }
+  .t-head  { font-size: 13px; font-weight: 700; fill: var(--ink-strong); }
+  .t-big   { font-family: Consolas, "Cascadia Mono", monospace; font-size: 20px; font-weight: 700; fill: var(--ink-strong); }
+  .t-take  { font-size: 13.5px; font-weight: 600; fill: var(--ink-strong); }
+  .hl      { font-weight: 700; fill: var(--ink-strong); }
+  .legend  { font-size: 12px; fill: var(--ink-soft); }
+
+  /* SVG colours are written as presentation attributes, which any CSS rule
+     overrides. Mapping them to variables is what makes one palette switch
+     re-theme every figure without touching the drawing code. */
+  [fill="#ffffff"]  { fill: var(--surface); }
+  [fill="#f8fafc"]  { fill: var(--panel); }
+  [fill="#eef2f7"]  { fill: var(--rail); }
+  [fill="#e2e8f0"]  { fill: var(--cell); }
+  [fill="#f1f5f9"]  { fill: var(--block); }
+  [fill="#faf5ff"]  { fill: var(--purple-bg); }
+  [fill="#eff6ff"]  { fill: var(--blue-bg); }
+  [fill="#f0fdf4"]  { fill: var(--green-bg); }
+  [fill="#fefce8"]  { fill: var(--amber-bg); }
+  [fill="#fce7f3"]  { fill: var(--pink-bg); }
+  [fill="#dcfce7"]  { fill: var(--green-bg); }
+  [fill="#dbeafe"]  { fill: var(--blue-bg); }
+  [fill="#ede9fe"]  { fill: var(--purple-bg); }
+  [fill="#fef3c7"]  { fill: var(--amber-bg); }
+  [fill="#16a34a"]  { fill: var(--green); }
+  [fill="#2563eb"]  { fill: var(--blue); }
+  [fill="#7c3aed"]  { fill: var(--purple); }
+  [fill="#d97706"]  { fill: var(--amber); }
+
+  [stroke="#e2e8f0"] { stroke: var(--card-line); }
+  [stroke="#f1f5f9"] { stroke: var(--card-line); }
+  [stroke="#cbd5e1"] { stroke: var(--panel-line); }
+  [stroke="#94a3b8"] { stroke: var(--dash); }
+  [stroke="#64748b"] { stroke: var(--cell-line); }
+  [stroke="#475569"] { stroke: var(--ink-soft); }
+  [stroke="#16a34a"] { stroke: var(--green); }
+  [stroke="#2563eb"] { stroke: var(--blue); }
+  [stroke="#7c3aed"] { stroke: var(--purple); }
+  [stroke="#d97706"] { stroke: var(--amber); }
+  [stroke="#86efac"] { stroke: var(--green); }
+  [stroke="#93c5fd"] { stroke: var(--blue); }
+  [stroke="#be185d"] { stroke: var(--pink); }
+  [stroke="#fde047"] { stroke: var(--amber); }
 </style>
 </head>
 <body>
